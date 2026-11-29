@@ -154,6 +154,29 @@ class Payments(Protocol):         # Razorpay, Stripe
 
 ---
 
+## 9. Launch scenario: 1,000 free users (2 videos each, 30 min max, 3 clips at 720p)
+
+**Cost per free video:**
+
+| Item | Cost |
+|---|---|
+| Captions + metadata | $0.002 |
+| No-caption share (20% × audio + Groq) | ~$0.005 |
+| LLM clip picking | ~$0.005 |
+| 3 sections at 720p (~36 MB) | ~$0.004 |
+| Caption timing on clip audio | ~$0.002–0.02 |
+| **Total** | **≈ $0.02–0.04** |
+
+So **≈ $0.04–0.08 per free user** if they use both videos.
+
+| Monthly | Worst case (all 2,000 videos used) | Realistic (~1,300 videos) |
+|---|---|---|
+| Variable | ~$80 | ~$45 |
+| Fixed (1 VPS, Supabase Pro, domain, R2) | ~$40 | ~$40 |
+| **Total** | **~$120 (₹10k)** | **~$85 (₹7k)** |
+
+**Break-even** with a ₹499 (~$6) starter plan costing ~$1–1.5 to serve: **about 20–25 paid users, i.e. 2–2.5% conversion.**
+
 ## Sources
 - Sieve youtube-downloader: https://sievedata.com/functions/sieve/youtube-downloader
 - Gemini video understanding (YouTube URLs): https://ai.google.dev/gemini-api/docs/video-understanding
