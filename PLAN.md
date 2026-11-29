@@ -177,6 +177,28 @@ So **≈ $0.04–0.08 per free user** if they use both videos.
 
 **Break-even** with a ₹499 (~$6) starter plan costing ~$1–1.5 to serve: **about 20–25 paid users, i.e. 2–2.5% conversion.**
 
+## 10. "Lean trial": target ₹1–2 per trial user
+
+| Lever | Change for trial users | Saves |
+|---|---|---|
+| Scope | 1 video (2nd unlocked by phone verification or a referral), ≤30 min, **only videos that have captions**, preview all clips, **export 2 clips at 720p** | ~60% |
+| Caption timing | Use word timings from YouTube auto-captions (json3); **no Groq or Sarvam** | ₹0.2–1.7 |
+| LLM | Gemini **free tier** for trial jobs, or Flash-Lite / a Groq-hosted small model with a compact transcript (~8k tokens) | ~₹0.4 |
+| No-caption videos | Gemini free tier reads the YouTube URL directly (8 h/day free), or ask for an upload | ₹0.4 |
+| Cache | Same URL from several users → reuse transcript, clip picks and sections | varies |
+| Fixed costs | Supabase free tier, **Oracle Cloud Always Free ARM VM** (or Hetzner ~€4), R2 free 10 GB with 1-day expiry for trial renders | ~$40 → ~₹100–400/mo |
+
+**Result per trial user:**
+- Variable: ~$0.005–0.007 (≈ ₹0.4–0.6). Sieve captions and metadata (₹0.17) plus 2 sections at 720p (₹0.2) plus a near-zero LLM.
+- Fixed share: ≈ ₹0.1–0.4.
+- **≈ ₹0.5–1 per trial user**, or ≈ ₹1–1.5 if both videos are used.
+
+**Risks:**
+- Gemini free-tier data may be used by Google, and it has rate limits.
+- Oracle Always Free capacity and accounts can be unreliable.
+- Auto-captions are less accurate, especially for Hindi. Upgrading to paid gives exact captions.
+- Global free-budget kill switch stays on.
+
 ## Sources
 - Sieve youtube-downloader: https://sievedata.com/functions/sieve/youtube-downloader
 - Gemini video understanding (YouTube URLs): https://ai.google.dev/gemini-api/docs/video-understanding
