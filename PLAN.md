@@ -83,7 +83,81 @@ Download fallback order, all behind one `downloader` interface:
 | 3 | Export: sections → reframe + captions → R2 → share/download. Indic captions via Sarvam. |
 | 4 | Quotas, Razorpay, spend caps, landing page, test on cheap phones → launch. |
 
+## 6. Cost estimate: 100 heavy users per month
+
+**Assumptions:**
+- 40 videos per user per month, so **4,000 videos**, averaging 60 minutes each.
+- 10 clips exported per video (**40,000 clips**), each about 70 s including padding.
+- 20% of videos have no captions.
+
+| Item | Calculation | Per month |
+|---|---|---|
+| Sieve metadata + captions | 4,000 × $0.002 | ~$8 |
+| No captions: Sieve audio only + Groq | 800 × ~$0.05 | ~$40 |
+| LLM picks clips (Gemini Flash / Flash-Lite) | ~15k in + 2k out tokens × 4,000 | ~$20–60 |
+| Sieve section downloads (1080p) | 40,000 × ~30 MB = 1.2 TB × $0.10/GB | ~$120 |
+| Exact caption timing (clip audio only) | ~800 h of audio. Groq at $0.04/h; Sarvam ~$0.35/h for Indic | ~$35–150 |
+| Render servers (reframe + FFmpeg) | ~500 CPU-hours → 2–3 VPS | ~$60–100 |
+| Cloudflare R2 (7-day auto-delete) | ~300 GB stored at any time | ~$10 |
+| Supabase Pro | — | $25 |
+| Cloudflare Pages, Sentry, PostHog | free tiers | $0 |
+| **Total** | | **≈ $320–510 / month** |
+
+- That's **about $3–5 per heavy user** per month, or **about $0.08–0.13 per video**.
+- Razorpay takes about 2% of revenue on top.
+- Quotas (section 4) put a hard ceiling on this; real users rarely use their full quota.
+- Gemini Flash prices are introductory and change on 1 Jan 2027, so recheck before pricing plans.
+
+---
+
+## 7. Provider-agnostic design (swap any API by config)
+
+Every external service sits behind an interface. The engine only calls interfaces, never a vendor SDK directly.
+
+```python
+class VideoSource(Protocol):      # Sieve, Apify, MuAPI, yt-dlp, Upload
+    def metadata(url) -> Meta
+    def captions(url, lang) -> Transcript | None
+    def audio(url) -> Path
+    def section(url, start, end, height=1080) -> Path
+
+class Transcriber(Protocol):      # Groq, Sarvam, Deepgram, local whisper
+    def transcribe(audio: Path, lang) -> WordTimings
+
+class ClipPicker(Protocol):       # Gemini, Claude, OpenAI, Groq-LLM
+    def pick(transcript, meta, n) -> list[ClipSuggestion]
+
+class Storage(Protocol):          # R2, S3, Supabase Storage
+class Payments(Protocol):         # Razorpay, Stripe
+```
+
+- **Provider chains are set in config** (env var or a DB table), not in code. Example: `VIDEO_SOURCE=sieve,apify,upload`, `TRANSCRIBER=sarvam:indic,groq:default`. On failure, the next provider in the chain is tried automatically.
+- **Every call is logged** to `provider_calls`: provider, operation, success, latency, bytes, and cost. That gives a live dashboard of reliability and cost per provider.
+- **Percentage routing:** `VIDEO_SOURCE_SPLIT=sieve:80,apify:20`. This A/B-tests a new provider on real traffic without risk.
+- **Contract tests:** one shared test suite runs against every adapter. A new provider is ready when it passes.
+- **Benchmark harness:** `bench/run.py --links links.csv --providers sieve,apify,muapi` runs the same 50 links through each provider and prints success rate, time, cost and output resolution. This is how provider testing gets done at the end, once everything is built.
+- **Mock adapters** with recorded fixtures, so the whole app can be built and tested before any API key exists.
+
+---
+
+## 8. Browser extension, fully automatic, at $0?
+
+| Part | In an extension? | Notes |
+|---|---|---|
+| Get transcript and timestamps from the open YouTube tab | ✅ Easy, free | But it only saves ~$0.002 per video |
+| Pick clips with AI | ⚠️ | Chrome's built-in Gemini Nano is free, but too weak and too small for good clip picking. A real LLM costs money |
+| Download sections from the user's own browser | ❌ Fragile | YouTube's web player now streams in changing chunks (SABR), so getting HD sections is hard and breaks often |
+| Render on the user's computer (WebCodecs + MediaPipe) | ✅ Desktop only | Saves server render cost |
+| Distribution | ❌ | Chrome Web Store policy bans helping download copyrighted media, and has rejected YouTube-related extensions even for transcript copying. Chrome on Android has no extensions, so it doesn't fit a mobile-first plan |
+
+**Verdict:** not viable as the product. A free, fully automatic extension isn't realistic: it would be rejected from the store, wouldn't work on mobile, would break often, and would still pay for the LLM. Revisit later as an optional desktop helper only.
+
+---
+
 ## Sources
 - Sieve youtube-downloader: https://sievedata.com/functions/sieve/youtube-downloader
 - Gemini video understanding (YouTube URLs): https://ai.google.dev/gemini-api/docs/video-understanding
 - Apify YouTube clipper: https://apify.com/lurkapi/youtube-video-clipper
+- Gemini pricing: https://ai.google.dev/gemini-api/docs/pricing
+- Chrome Web Store policies: https://developer.chrome.com/docs/webstore/program-policies/policies , rejection example: https://groups.google.com/a/chromium.org/g/chromium-extensions/c/K17UE-7Bjgs
+- SABR / yt-dlp: https://github.com/yt-dlp/yt-dlp/releases , https://forum.videohelp.com/threads/419212-YouTube-SABR-Protection
