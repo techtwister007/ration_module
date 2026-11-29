@@ -1,0 +1,138 @@
+"""Provider registry + fallback chains with per-call logging (success, latency, cost)."""
+import logging
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from ..config import get_settings
+from ..db import SessionLocal
+from ..engine import media
+from ..models import ProviderCall
+from .ai import GroqWhisper, HeuristicPicker, LLMPicker, MockTranscriber, SarvamSTT
+from .base import Meta, ProviderFailed, ProviderUnavailable, TranscriptResult
+from .youtube import SieveSource, YouTubeDataAPI, YtDlp
+
+log = logging.getLogger("providers")
+
+
+class MockSource:
+    """Dev/test source: serves MOCK_VIDEO_FILE for any YouTube URL."""
+    name = "mock"
+
+    def __init__(self):
+        import os
+
+        self.file = Path(os.environ.get("MOCK_VIDEO_FILE", ""))
+
+    def available(self) -> bool:
+        return self.file.is_file()
+
+    def metadata(self, url: str, video_id: str) -> Meta:
+        d = media.probe(self.file)["duration"]
+        return Meta(video_id=video_id, title="Demo video: money mistakes", duration_s=d, channel="Demo Channel",
+                    language="en", has_captions=False)
+
+    def captions(self, url, video_id, lang_hint):
+        return None
+
+    def audio(self, url: str, out_dir: Path) -> Path:
+        return media.extract_audio(self.file, out_dir / "audio.mp3")
+
+    def section(self, url: str, start: float, end: float, max_height: int, out_dir: Path) -> tuple[Path, float]:
+        return media.cut(self.file, out_dir / "section.mp4", start, end), start
+
+
+_REGISTRY: dict[str, dict[str, Callable[[], Any]]] = {
+    "metadata_providers": {"youtube_api": YouTubeDataAPI, "ytdlp": YtDlp, "mock": MockSource},
+    "caption_providers": {"ytdlp": YtDlp, "mock": MockSource},
+    "video_sources": {"ytdlp": YtDlp, "sieve": SieveSource, "mock": MockSource},
+    "transcribers": {"groq": GroqWhisper, "sarvam": SarvamSTT, "mock": MockTranscriber},
+    "clip_pickers": {"llm": LLMPicker, "heuristic": HeuristicPicker},
+}
+
+# rough $ cost estimates, used for dashboards and the free-tier kill switch
+COST = {
+    ("transcribers", "groq"): lambda r, ctx: ctx.get("audio_s", 0) / 3600 * 0.04,
+    ("transcribers", "sarvam"): lambda r, ctx: ctx.get("audio_s", 0) / 3600 * 0.36,
+    ("clip_pickers", "llm"): lambda r, ctx: ctx.get("chars", 0) / 4 / 1e6 * 0.8 + 0.001,
+    ("video_sources", "sieve"): lambda r, ctx: _file_gb(r) * 0.10,
+}
+
+
+def _file_gb(r) -> float:
+    p = r[0] if isinstance(r, tuple) else r
+    try:
+        return Path(p).stat().st_size / 1e9
+    except Exception:
+        return 0.0
+
+
+def providers(kind: str) -> list[Any]:
+    out = []
+    for name in get_settings().chain(kind):
+        cls = _REGISTRY[kind].get(name)
+        if cls is None:
+            log.warning("unknown provider %s in %s", name, kind)
+            continue
+        out.append(cls())
+    return out
+
+
+def _record(kind: str, provider: str, op: str, ok: bool, ms: int, cost: float, trial: bool, err: str = "") -> None:
+    db = SessionLocal()
+    try:
+        db.add(ProviderCall(kind=kind, provider=provider, op=op, ok=ok, ms=ms, cost_usd=round(cost, 6),
+                            is_trial=trial, error=err[:500]))
+        db.commit()
+    finally:
+        db.close()
+
+
+def run_chain(kind: str, op: str, fn: Callable[[Any], Any], *, trial: bool = False, ctx: dict | None = None,
+              only: list[str] | None = None, allow_none: bool = False):
+    """Try each configured provider in order. Returns (result, provider_name)."""
+    errors: list[str] = []
+    for p in providers(kind):
+        if only and p.name not in only:
+            continue
+        if not p.available():
+            continue
+        t0 = time.time()
+        try:
+            res = fn(p)
+        except ProviderUnavailable:
+            continue
+        except Exception as e:  # ProviderFailed, MediaError, network errors...
+            ms = int((time.time() - t0) * 1000)
+            msg = str(e) or e.__class__.__name__
+            log.warning("%s/%s %s failed: %s", kind, p.name, op, msg)
+            _record(kind, p.name, op, False, ms, 0, trial, msg)
+            errors.append(f"{p.name}: {msg}")
+            continue
+        ms = int((time.time() - t0) * 1000)
+        cost_fn = COST.get((kind, p.name))
+        cost = cost_fn(res, ctx or {}) if cost_fn else 0.0
+        _record(kind, p.name, op, True, ms, cost, trial)
+        if res is None and not allow_none:
+            errors.append(f"{p.name}: no result")
+            continue
+        if res is None:
+            continue
+        return res, p.name
+    if allow_none:
+        return None, ""
+    raise ProviderFailed("; ".join(errors) or f"No {kind.replace('_', ' ')} configured")
+
+
+def transcribe(audio: Path, language: str, trial: bool) -> TranscriptResult:
+    dur = media.probe(audio)["duration"]
+    lang = (language or "").split("-")[0]
+
+    def fn(p):
+        if p.name == "sarvam" and (trial or lang not in SarvamSTT.INDIC):
+            raise ProviderUnavailable("not indic")
+        return p.transcribe(audio, lang)
+
+    res, _ = run_chain("transcribers", "transcribe", fn, trial=trial, ctx={"audio_s": dur})
+    return res

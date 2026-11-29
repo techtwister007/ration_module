@@ -1,0 +1,90 @@
+"""Central configuration. Every provider choice is an env var, so swapping
+vendors never needs a code change."""
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _csv(v: str) -> list[str]:
+    return [x.strip() for x in v.split(",") if x.strip()]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    app_name: str = "ClipKaro"
+    env: str = "dev"
+    secret_key: str = "change-me-in-production"
+    public_base_url: str = "http://localhost:8000"
+    cors_origins: str = "http://localhost:5173"
+
+    database_url: str = "sqlite:///./data/app.db"
+    data_dir: Path = Path("./data")
+    fonts_dir: Path = Path(__file__).resolve().parent.parent / "fonts"
+
+    # ---- provider chains (comma separated, tried in order) ----
+    metadata_providers: str = "youtube_api,ytdlp"
+    caption_providers: str = "ytdlp"
+    video_sources: str = "ytdlp"          # ytdlp, sieve, mock
+    transcribers: str = "groq"            # groq, sarvam, mock
+    clip_pickers: str = "llm,heuristic"   # llm, heuristic
+
+    # ---- credentials (all optional; missing key => provider skipped) ----
+    youtube_api_key: str = ""
+    groq_api_key: str = ""
+    sieve_api_key: str = ""
+    sarvam_api_key: str = ""
+
+    # LLM via any OpenAI-compatible endpoint (Groq, OpenAI, Gemini, OpenRouter...)
+    llm_base_url: str = "https://api.groq.com/openai/v1"
+    llm_api_key: str = ""                 # falls back to groq_api_key
+    llm_model: str = "llama-3.3-70b-versatile"
+    groq_stt_model: str = "whisper-large-v3-turbo"
+
+    # yt-dlp tuning
+    ytdlp_proxy: str = ""                 # e.g. http://user:pass@host:port (optional)
+    ytdlp_cookies_file: str = ""
+
+    # ---- business rules ----
+    trial_videos: int = 2
+    trial_max_minutes: int = 30
+    trial_exports_per_video: int = 3
+    trial_captions_only: bool = False     # True = trial users can't trigger speech-to-text
+    trial_daily_budget_usd: float = 3.0   # global kill switch for free usage
+    section_padding_s: float = 5.0
+    max_upload_mb: int = 2048
+    signups_per_ip_per_day: int = 5       # basic free-trial abuse guard
+
+    # retention (days) — keeps disk usage and storage bills flat
+    section_retention_days: int = 3
+    upload_retention_days: int = 14
+    export_retention_days: int = 30
+
+    # payments
+    payment_provider: str = "manual"      # manual | razorpay
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+
+    google_client_id: str = ""            # enables "Continue with Google"
+    admin_emails: str = ""                # comma separated; these accounts get the admin dashboard
+
+    worker_inline: bool = True            # run job worker thread inside the API process
+
+    @property
+    def cors_list(self) -> list[str]:
+        return _csv(self.cors_origins)
+
+    def chain(self, name: str) -> list[str]:
+        return _csv(getattr(self, name))
+
+    @property
+    def effective_llm_key(self) -> str:
+        return self.llm_api_key or self.groq_api_key
+
+
+@lru_cache
+def get_settings() -> Settings:
+    s = Settings()
+    s.data_dir.mkdir(parents=True, exist_ok=True)
+    return s
