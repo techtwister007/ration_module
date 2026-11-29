@@ -50,6 +50,9 @@ def test_link_flow_export_and_quota(client):
     info = media.probe(f)
     assert (info["width"], info["height"]) == (720, 1280) and info["has_audio"]
 
+    # media tokens only work for files, never for the API
+    media_tok = url.split("token=")[1]
+    assert client.get(f"/api/projects?token={media_tok}").status_code == 401
     # files are private
     h2 = signup(client, "b@test.dev")
     assert client.get(url.split("?")[0], headers=h2).status_code == 404

@@ -43,19 +43,14 @@ def read_token(token: str, purpose: str = "auth") -> str | None:
     return data.get("sub") if data.get("p") == purpose else None
 
 
-def _token_from(request: Request) -> str | None:
-    h = request.headers.get("authorization", "")
-    if h.lower().startswith("bearer "):
-        return h[7:]
-    # media URLs (video src / download links) carry a short-lived token in the query
-    return request.query_params.get("token")
-
-
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
-    tok = _token_from(request)
-    uid = read_token(tok) if tok else None
-    if not uid and tok:
-        uid = read_token(tok, "media")
+    h = request.headers.get("authorization", "")
+    uid = read_token(h[7:]) if h.lower().startswith("bearer ") else None
+    # <video src> / download links can't send headers: they carry a short-lived,
+    # media-only token in the query string, accepted ONLY on the file endpoint.
+    if not uid and request.url.path.startswith("/api/files/"):
+        q = request.query_params.get("token")
+        uid = read_token(q, "media") if q else None
     user = db.get(User, uid) if uid else None
     if not user:
         raise HTTPException(401, "Please sign in")

@@ -70,6 +70,30 @@ def _create(db: Session, user: User, **kw) -> Project:
     return p
 
 
+@router.get("/youtube/preview")
+def youtube_preview(url: str, user: User = Depends(current_user)):
+    """Cheap metadata lookup shown right after a link is pasted (no quota used)."""
+    from ..plans import plan_of
+    from ..providers import registry
+    from ..providers.base import ProviderFailed
+    from ..providers.youtube import canonical_url
+
+    vid = parse_video_id(url)
+    if not vid:
+        raise HTTPException(422, "That doesn't look like a YouTube link.")
+    try:
+        meta, _ = registry.run_chain("metadata_providers", "metadata",
+                                     lambda pr: pr.metadata(canonical_url(vid), vid),
+                                     trial=plan_of(user).id == "trial")
+    except ProviderFailed as e:
+        return {"video_id": vid, "title": "", "duration_s": 0, "thumbnail_url":
+                f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", "channel": "", "error": str(e)[:300]}
+    return {"video_id": vid, "title": meta.title, "duration_s": meta.duration_s, "channel": meta.channel,
+            "thumbnail_url": meta.thumbnail_url or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+            "language": meta.language, "has_captions": meta.has_captions,
+            "max_minutes": plan_of(user).max_minutes}
+
+
 @router.post("/projects/link")
 def create_from_link(body: LinkIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     vid = parse_video_id(body.url)
