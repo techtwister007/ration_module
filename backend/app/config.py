@@ -39,12 +39,13 @@ class Settings(BaseSettings):
     # LLM via any OpenAI-compatible endpoint (Groq, OpenAI, Gemini, OpenRouter...)
     llm_base_url: str = "https://api.groq.com/openai/v1"
     llm_api_key: str = ""                 # falls back to groq_api_key
-    llm_model: str = "llama-3.3-70b-versatile"
-    groq_stt_model: str = "whisper-large-v3-turbo"
+    llm_model: str = "openai/gpt-oss-120b,openai/gpt-oss-20b"  # tried in order
+    groq_stt_model: str = "whisper-large-v3-turbo,whisper-large-v3"  # tried in order
 
     # yt-dlp tuning
     ytdlp_proxy: str = ""                 # e.g. http://user:pass@host:port (optional)
     ytdlp_cookies_file: str = ""
+    ytdlp_js_runtimes: str = "deno,node"  # needs one of these installed (Docker image ships deno)
 
     # ---- business rules ----
     trial_videos: int = 2

@@ -48,16 +48,22 @@ class GroqWhisper:
         s = get_settings()
         words: list[Word] = []
         detected = ""
+        models = s.chain("groq_stt_model")
         for chunk, offset in media.split_audio(audio, audio.parent):
-            data = {"model": s.groq_stt_model, "response_format": "verbose_json",
-                    "timestamp_granularities[]": ["word", "segment"]}
-            if language and language != "auto":
-                data["language"] = language
-            with open(chunk, "rb") as f:
+            content = chunk.read_bytes()
+            r = None
+            for model in models:  # fall back if a model is retired / unavailable
+                data = {"model": model, "response_format": "verbose_json",
+                        "timestamp_granularities[]": ["word", "segment"]}
+                if language and language != "auto":
+                    data["language"] = language
                 r = _retry_post(self.URL, headers={"Authorization": f"Bearer {s.groq_api_key}"},
-                                data=data, files={"file": (chunk.name, f.read(), "audio/mpeg")})
-            if r.status_code != 200:
-                raise ProviderFailed(f"Groq STT {r.status_code}: {r.text[:300]}")
+                                data=data, files={"file": (chunk.name, content, "audio/mpeg")})
+                if r.status_code in (400, 404) and "model" in r.text.lower() and model != models[-1]:
+                    continue
+                break
+            if r is None or r.status_code != 200:
+                raise ProviderFailed(f"Groq STT {r.status_code if r else '-'}: {r.text[:300] if r else ''}")
             j = r.json()
             detected = detected or (j.get("language") or "")
             ws = j.get("words") or []
@@ -184,12 +190,22 @@ class LLMPicker:
         if opts.get("prompt"):
             user += f"Creator's instruction (highest priority): {opts['prompt']}\n"
         user += f"Transcript:\n{transcript}"
-        r = _retry_post(f"{s.llm_base_url.rstrip('/')}/chat/completions",
-                        headers={"Authorization": f"Bearer {s.effective_llm_key}"},
-                        json={"model": s.llm_model, "temperature": 0.4, "response_format": {"type": "json_object"},
-                              "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]})
-        if r.status_code != 200:
-            raise ProviderFailed(f"LLM {r.status_code}: {r.text[:300]}")
+        url = f"{s.llm_base_url.rstrip('/')}/chat/completions"
+        headers = {"Authorization": f"Bearer {s.effective_llm_key}"}
+        models = s.chain("llm_model")
+        r = None
+        for model in models:
+            body = {"model": model, "temperature": 0.4, "response_format": {"type": "json_object"},
+                    "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]}
+            r = _retry_post(url, headers=headers, json=body)
+            if r.status_code == 400 and "response_format" in r.text:  # endpoint without JSON mode
+                body.pop("response_format")
+                r = _retry_post(url, headers=headers, json=body)
+            if r.status_code in (400, 404) and "model" in r.text.lower() and model != models[-1]:
+                continue  # retired / unknown model -> next one
+            break
+        if r is None or r.status_code != 200:
+            raise ProviderFailed(f"LLM {r.status_code if r else '-'}: {r.text[:300] if r else ''}")
         content = r.json()["choices"][0]["message"]["content"]
         m = re.search(r"\{.*\}", content, re.S)
         try:

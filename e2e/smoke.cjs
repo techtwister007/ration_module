@@ -1,0 +1,83 @@
+const { chromium, devices } = require('playwright');
+// Usage: node e2e/smoke.cjs <out_dir> <sample.mp4> [base_url]
+// Run against a backend started with the mock providers (see README > Testing).
+const S = process.argv[2];
+const SAMPLE = process.argv[3];
+const BASE = process.argv[4] || 'http://localhost:8000';
+const EMAIL = `demo${Date.now()}@clipkaro.dev`;
+(async () => {
+  const browser = await chromium.launch();
+  const errors = [];
+  const shot = async (page, name) => page.screenshot({ path: `${S}/${name}.png`, fullPage: false });
+
+  // ---------- mobile: YouTube link flow
+  const m = await browser.newContext({ ...devices['Pixel 7'] });
+  const p = await m.newPage();
+  p.on('console', (msg) => msg.type() === 'error' && errors.push('mobile: ' + msg.text()));
+  p.on('pageerror', (e) => errors.push('mobile pageerror: ' + e.message));
+  await p.goto(BASE + '/');
+  await p.waitForSelector('text=Create free account');
+  await shot(p, 'm1-signup');
+  await p.fill('input[placeholder="Your name"]', 'Demo');
+  await p.fill('input[type=email]', EMAIL);
+  await p.fill('input[type=password]', 'secret123');
+  await p.click('text=Create free account');
+  await p.waitForSelector('text=Get clips in 1 click');
+  await shot(p, 'm2-home');
+  await p.fill('input[placeholder="Drop a YouTube link"]', 'https://youtu.be/dQw4w9WgXcQ');
+  await p.waitForSelector('text=Demo video: money mistakes', { timeout: 15000 });
+  await p.click('text=Customize');
+  await p.waitForTimeout(300);
+  await shot(p, 'm3-options');
+  await p.click('text=Get clips in 1 click');
+  await p.waitForURL(/\/projects\//);
+  await p.waitForTimeout(800);
+  await shot(p, 'm4-processing');
+  await p.waitForSelector('text=Export clip', { timeout: 120000 });
+  await shot(p, 'm5-clips');
+  await p.click('text=Export clip >> nth=0');
+  await p.waitForSelector('button:has-text("Download")', { timeout: 120000 });
+  await p.waitForTimeout(500);
+  await shot(p, 'm6-exported');
+  await p.click('button:has-text("Edit") >> nth=0');
+  await p.waitForSelector('text=Caption style');
+  await p.waitForTimeout(800);
+  await shot(p, 'm7-editor');
+  await p.click('button:has-text("Trim")');
+  await shot(p, 'm8-trim');
+  await m.close();
+
+  // ---------- desktop: upload flow + WYSIWYG editor
+  const d = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const q = await d.newPage();
+  q.on('console', (msg) => msg.type() === 'error' && errors.push('desktop: ' + msg.text()));
+  q.on('pageerror', (e) => errors.push('desktop pageerror: ' + e.message));
+  await q.goto(BASE + '/login');
+  await q.click('button:has-text("Log in") >> nth=0');
+  await q.fill('input[type=email]', EMAIL);
+  await q.fill('input[type=password]', 'secret123');
+  await q.click('form button[type=submit]');
+  await q.waitForSelector('text=Get clips in 1 click');
+  await shot(q, 'd1-home');
+  await q.setInputFiles('input[type=file]', SAMPLE);
+  await q.click('text=Get clips in 1 click');
+  await q.waitForURL(/\/projects\//, { timeout: 60000 });
+  await q.waitForSelector('text=Preview & edit', { timeout: 120000 });
+  await shot(q, 'd2-clips');
+  await q.click('text=Preview & edit >> nth=0');
+  await q.waitForSelector('text=Caption style');
+  await q.click('[aria-label="Play"]');
+  await q.waitForTimeout(1500);
+  await shot(q, 'd3-editor');
+  await q.click('button:has-text("Beast")');
+  await q.waitForTimeout(1200);
+  await shot(q, 'd4-editor-beast');
+  await q.goto(BASE + '/pricing');
+  await q.waitForSelector('text=MOST POPULAR');
+  await shot(q, 'd5-pricing');
+  await d.close();
+  await browser.close();
+  const real = errors.filter((e) => !/ERR_FAILED|ERR_TUNNEL|ERR_NAME|ERR_INTERNET|youtube|ytimg/i.test(e));
+  console.log(real.length ? 'ERRORS ' + JSON.stringify(real, null, 1) : 'SMOKE OK');
+  if (real.length) process.exit(1);
+})().catch((e) => { console.error('FAIL', e); process.exit(1); });

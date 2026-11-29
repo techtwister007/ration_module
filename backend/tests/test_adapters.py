@@ -87,7 +87,7 @@ def test_llm_picker(keys, monkeypatch):
     clips = ai.LLMPicker().pick(words, Meta(video_id="x", title="Vid"), {"clip_length": "medium", "prompt": "money"})
     assert clips[0].start == 10 and clips[0].end == 40 and clips[0].score == 88
     assert clips[0].hashtags == ["#money", "#tips"]
-    assert sent["model"] == get_settings().llm_model and "money" in sent["messages"][1]["content"]
+    assert sent["model"] == get_settings().chain("llm_model")[0] and "money" in sent["messages"][1]["content"]
     assert sent["response_format"] == {"type": "json_object"}
 
 
@@ -95,3 +95,18 @@ def test_ytdlp_section_api_exists():
     from yt_dlp.utils import download_range_func
 
     assert callable(download_range_func(None, [(1, 2)]))
+
+
+def test_llm_falls_back_when_model_retired(keys, monkeypatch):
+    words = [(i * 0.5, i * 0.5 + 0.4, f"w{i}.") for i in range(200)]
+    models = []
+
+    def fake_post(url, headers=None, timeout=None, json=None, **kw):
+        models.append(json["model"])
+        if len(models) == 1:
+            return Resp(404, {"error": {"message": "The model `x` has been decommissioned"}})
+        return Resp(200, {"choices": [{"message": {"content": '{"clips":[{"start":"0:05","end":"0:35","title":"t"}]}'}}]})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    clips = ai.LLMPicker().pick(words, Meta(video_id="x"), {})
+    assert len(models) == 2 and models[0] != models[1] and clips[0].start == 5

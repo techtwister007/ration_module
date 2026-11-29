@@ -1,0 +1,4 @@
+# One YouTube link per line. Mix: English/Hindi, short/long, with/without captions, podcasts/talking heads.
+# Replace these with videos you have the rights to use.
+https://www.youtube.com/watch?v=REPLACE_ME_1
+https://www.youtube.com/watch?v=REPLACE_ME_2

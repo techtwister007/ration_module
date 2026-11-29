@@ -106,10 +106,10 @@ def analyze(project_id: str) -> None:
             _set(db, p, thumbnail_url=f"/api/files/{thumb_key}")
 
         # processing timeframe (user-chosen, then clamped to the plan's max length)
+        dur = float(meta.duration_s or 0)  # 0 = unknown (metadata provider gave none)
         t_from = float(opts.get("from") or 0)
-        t_to = float(opts.get("to") or meta.duration_s or 0) or meta.duration_s
-        t_to = min(t_to, t_from + plan.max_minutes * 60, meta.duration_s or t_to)
-        full = t_from <= 1 and t_to >= meta.duration_s - 1
+        t_to = min(float(opts.get("to") or 0) or dur or 1e9, t_from + plan.max_minutes * 60, dur or 1e9)
+        full = t_from <= 1 and (dur == 0 or t_to >= dur - 1)
 
         lang = opts.get("language") or meta.language or "auto"
         _set(db, p, stage="Getting transcript", progress=20)

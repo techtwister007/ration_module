@@ -60,9 +60,30 @@ class YouTubeDataAPI:
         )
 
 
+class _YdlLogger:
+    """Route yt-dlp output to our logger instead of stderr (errors still raise)."""
+    import logging as _l
+
+    _log = _l.getLogger("yt-dlp")
+
+    def debug(self, msg):
+        self._log.debug(msg)
+
+    def info(self, msg):
+        self._log.debug(msg)
+
+    def warning(self, msg):
+        self._log.info(msg)
+
+    def error(self, msg):
+        self._log.info(msg)
+
+
 def _ydl_opts(extra: dict | None = None) -> dict:
     s = get_settings()
-    opts = {"quiet": True, "no_warnings": True, "noprogress": True, "socket_timeout": 30, "retries": 3}
+    opts = {"quiet": True, "no_warnings": True, "noprogress": True, "socket_timeout": 30, "retries": 3,
+            # YouTube needs a JS runtime for signature solving (deno preferred, node as fallback)
+            "js_runtimes": {r: {} for r in s.chain("ytdlp_js_runtimes")}, "logger": _YdlLogger()}
     if s.ytdlp_proxy:
         opts["proxy"] = s.ytdlp_proxy
     if s.ytdlp_cookies_file:
@@ -80,7 +101,7 @@ def _friendly(err: Exception) -> str:
         return "This video is private or members-only."
     if "Video unavailable" in msg:
         return "This video is unavailable."
-    return msg[-300:]
+    return msg.replace("ERROR: ", "")[:300]
 
 
 def json3_to_words(data: dict) -> list[Word]:
