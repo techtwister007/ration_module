@@ -1,52 +1,55 @@
+import {
+  CaretDown, ClipboardText, Clock, LinkSimple, ListPlus, MagicWand, SlidersHorizontal, UploadSimple, X, YoutubeLogo,
+} from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { ChevronDown, Clock, Link2, SlidersHorizontal, Upload, Wand2, X, Youtube } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { TemplateSample } from "../components/CaptionOverlay";
 import { ProjectCard, ProjectGridSkeleton } from "../components/ProjectCard";
-import { Button, Chip, Empty, Progress, Segmented, useToast } from "../components/ui";
-import { api, ApiError } from "../lib/api";
-import { useAuth } from "../lib/auth";
-import { fmtDuration, fmtTime } from "../lib/format";
-import { openUpgrade, useTemplates } from "../lib/hooks";
+import { Button, Chip, Empty, Field, Progress, Segmented, Select, Switch, Textarea, useToast } from "../components/ui";
+import { api, ApiError, getWorkspace } from "../lib/api";
+import { isTeam, useAuth } from "../lib/auth";
+import { extractYouTubeUrl, fmtDuration, fmtTime } from "../lib/format";
+import { openUpgrade, useClients, useKits, useTemplates } from "../lib/hooks";
+import { t } from "../lib/i18n";
 import type { Project, Usage, YtPreview } from "../lib/types";
 import { uploadFile } from "../lib/upload";
 
 const LENGTHS = [
-  { v: "auto", l: "Auto (15s–90s)" },
-  { v: "short", l: "<30s" },
-  { v: "medium", l: "30s–60s" },
-  { v: "long", l: "60s–90s" },
-  { v: "xl", l: "90s–3m" },
+  { v: "auto", l: "Auto" }, { v: "short", l: "<30s" }, { v: "medium", l: "30–60s" }, { v: "long", l: "60–90s" }, { v: "xl", l: "90s–3m" },
 ];
 const GENRES = ["auto", "podcast", "interview", "education", "motivation", "comedy", "vlog", "news", "gaming"];
-const LANGS: [string, string][] = [
-  ["auto", "Auto-detect"], ["en", "English"], ["hi", "Hindi / Hinglish"], ["ta", "Tamil"], ["te", "Telugu"],
-  ["bn", "Bengali"], ["mr", "Marathi"], ["gu", "Gujarati"], ["kn", "Kannada"], ["ml", "Malayalam"],
-  ["pa", "Punjabi"], ["ur", "Urdu"], ["es", "Spanish"], ["pt", "Portuguese"], ["ar", "Arabic"], ["id", "Indonesian"],
+export const LANGS: [string, string][] = [
+  ["auto", "Auto-detect"], ["en", "English"], ["hi", "Hindi / Hinglish"], ["ta", "Tamil"], ["te", "Telugu"], ["bn", "Bengali"],
+  ["mr", "Marathi"], ["gu", "Gujarati"], ["kn", "Kannada"], ["ml", "Malayalam"], ["pa", "Punjabi"], ["ur", "Urdu"],
+  ["es", "Spanish"], ["pt", "Portuguese"], ["ar", "Arabic"], ["id", "Indonesian"],
 ];
 
 interface Opts {
-  clip_length: string;
-  genre: string;
-  prompt: string;
-  language: string;
-  template: string;
-  aspect: string;
-  from?: number;
-  to?: number;
+  clip_length: string; genre: string; prompt: string; language: string; template?: string; aspect?: string;
+  remove_fillers: boolean; from?: number; to?: number;
+}
+
+export function useProjects() {
+  const { clientId, workspace } = useAuth();
+  return useQuery({
+    queryKey: ["projects", workspace?.id, clientId],
+    queryFn: () => api<{ projects: Project[] }>(`/api/projects?ws=${getWorkspace()}${clientId ? `&client_id=${clientId}` : ""}`).then((r) => r.projects),
+  });
 }
 
 export default function Home() {
-  const { user, usage, setUsage } = useAuth();
+  const { user, usage, setUsage, workspace, clientId } = useAuth();
   const loc = useLocation();
   const nav = useNavigate();
   const toast = useToast();
   const qc = useQueryClient();
   const inputRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [mode, setMode] = useState<"link" | "bulk">("link");
   const [url, setUrl] = useState<string>((loc.state as { url?: string } | null)?.url ?? "");
+  const [bulk, setBulk] = useState("");
   const [preview, setPreview] = useState<YtPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -54,32 +57,28 @@ export default function Home() {
   const [showOpts, setShowOpts] = useState(false);
   const pref = (user?.prefs ?? {}) as Partial<Opts>;
   const [opts, setOpts] = useState<Opts>({
-    clip_length: "auto",
-    genre: "auto",
-    prompt: "",
-    language: pref.language ?? "auto",
-    template: pref.template ?? "karaoke",
-    aspect: pref.aspect ?? "9:16",
+    clip_length: "auto", genre: "auto", prompt: "", language: pref.language ?? "auto",
+    template: pref.template, aspect: pref.aspect, remove_fillers: !!pref.remove_fillers,
   });
   const { data: templates } = useTemplates();
-  const projects = useQuery({
-    queryKey: ["projects"],
-    queryFn: () => api<{ projects: Project[] }>("/api/projects").then((r) => r.projects),
-    refetchInterval: (q) => (q.state.data?.some((p) => p.status === "queued" || p.status === "processing") ? 2500 : false),
-  });
+  const { data: clients } = useClients();
+  const { data: kits } = useKits();
+  const [client, setClient] = useState<string>(clientId ?? "");
+  const [kit, setKit] = useState<string>("");
+  const projects = useProjects();
+  const team = isTeam(workspace);
 
+  useEffect(() => setClient(clientId ?? ""), [clientId]);
   useEffect(() => {
-    const f = (loc.state as { focus?: number } | null)?.focus;
-    if (f) inputRef.current?.focus();
+    if ((loc.state as { focus?: number } | null)?.focus) inputRef.current?.focus();
   }, [loc.state]);
 
-  // fetch a preview (title, duration, thumbnail) as soon as a link is pasted
   useEffect(() => {
     setPreview(null);
     const u = url.trim();
     if (!/youtu\.?be/.test(u)) return;
     setPreviewLoading(true);
-    const t = setTimeout(() => {
+    const tm = setTimeout(() => {
       api<YtPreview>(`/api/youtube/preview?url=${encodeURIComponent(u)}`)
         .then((p) => {
           setPreview(p);
@@ -88,27 +87,33 @@ export default function Home() {
         .catch(() => setPreview(null))
         .finally(() => setPreviewLoading(false));
     }, 350);
-    return () => clearTimeout(t);
+    return () => clearTimeout(tm);
   }, [url]);
 
+  const extra = { client_id: client || null, brand_kit_id: kit || null };
   const create = useMutation({
     mutationFn: async () => {
-      const options = { ...opts };
+      const options = Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined));
+      if (mode === "bulk") {
+        const urls = bulk.split(/\s+/).filter((x) => /youtu/.test(x));
+        return api<{ projects: Project[]; usage: Usage }>("/api/projects/bulk", { method: "POST", json: { urls, options, ...extra } });
+      }
       if (file) {
         setUploadPct(0);
         const id = await uploadFile(file, setUploadPct);
-        return api<{ project: Project; usage: Usage }>("/api/projects/upload", {
-          method: "POST",
-          json: { upload_id: id, filename: file.name, options },
-        });
+        return api<{ project: Project; usage: Usage }>("/api/projects/upload", { method: "POST", json: { upload_id: id, filename: file.name, options, ...extra } });
       }
-      return api<{ project: Project; usage: Usage }>("/api/projects/link", { method: "POST", json: { url, options } });
+      return api<{ project: Project; usage: Usage }>("/api/projects/link", { method: "POST", json: { url, options, ...extra } });
     },
     onSuccess: (r) => {
       setUsage(r.usage);
       qc.invalidateQueries({ queryKey: ["projects"] });
-      api("/api/auth/me", { method: "PATCH", json: { prefs: { template: opts.template, aspect: opts.aspect, language: opts.language } } }).catch(() => undefined);
-      nav(`/projects/${r.project.id}`);
+      api("/api/auth/me", { method: "PATCH", json: { prefs: { template: opts.template, aspect: opts.aspect, language: opts.language, remove_fillers: opts.remove_fillers } } }).catch(() => undefined);
+      if ("projects" in r) {
+        toast(`${r.projects.length} videos queued — we'll notify you as each is ready`, "ok");
+        setBulk("");
+        nav("/projects", { viewTransition: true });
+      } else nav(`/projects/${r.project.id}`, { viewTransition: true });
     },
     onError: (e) => {
       setUploadPct(null);
@@ -124,129 +129,147 @@ export default function Home() {
 
   const pickFile = (f: File | undefined) => {
     if (!f) return;
-    if (!f.type.startsWith("video/") && !/\.(mp4|mov|webm|mkv|m4v)$/i.test(f.name)) {
-      toast("Please choose a video file", "error");
-      return;
-    }
+    if (!f.type.startsWith("video/") && !/\.(mp4|mov|webm|mkv|m4v)$/i.test(f.name)) return toast("Please choose a video file", "error");
     setFile(f);
     setUrl("");
   };
+  const paste = async () => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      const found = extractYouTubeUrl(txt) ?? txt.trim();
+      setUrl(found);
+    } catch {
+      inputRef.current?.focus();
+      toast("Long-press the box and choose Paste", "info");
+    }
+  };
 
-  const ready = !!file || (/youtu\.?be/.test(url) && !previewLoading);
+  const bulkCount = bulk.split(/\s+/).filter((x) => /youtu/.test(x)).length;
+  const ready = mode === "bulk" ? bulkCount > 0 : !!file || (/youtu\.?be/.test(url) && !previewLoading);
   const maxMin = usage?.plan.max_minutes ?? 30;
   const tooLong = preview && preview.duration_s > maxMin * 60;
   const list = projects.data ?? [];
+  const clientMap = Object.fromEntries((clients ?? []).map((c) => [c.id, c]));
 
   return (
     <div className="space-y-10">
-      <section className="pt-2 text-center lg:pt-6">
-        <h1 className="text-[28px] font-extrabold leading-tight tracking-tight sm:text-4xl lg:text-5xl">
-          Turn long videos into <span className="text-grad">viral shorts</span>
+      <section className="anim-rise pt-1 text-center lg:pt-4">
+        <h1 className="text-[30px] font-extrabold leading-[1.1] tracking-tight sm:text-4xl lg:text-[52px]">
+          {t("Turn long videos into")} <span className="text-grad">{t("viral shorts")}</span>
         </h1>
-        <p className="mx-auto mt-2 max-w-xl text-sm text-ink-2 sm:text-base">
-          AI picks the best moments, reframes to vertical and adds animated captions — in one click.
+        <p className="mx-auto mt-3 max-w-xl text-sm text-ink-2 sm:text-base">
+          AI finds the best moments, removes fillers, reframes to vertical and adds captions — in one click.
         </p>
       </section>
 
       <section
-        className="mx-auto max-w-3xl rounded-3xl border border-line bg-surface p-3 shadow-2xl shadow-black/40 sm:p-4"
+        className="depth ring-grad anim-rise mx-auto max-w-3xl rounded-[28px] p-3 sm:p-4"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
           pickFile(e.dataTransfer.files?.[0]);
         }}
       >
-        {file ? (
-          <div className="flex items-center gap-3 rounded-2xl bg-surface-2 p-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-brand/20">
-              <Upload className="h-5 w-5 text-violet-300" />
-            </div>
+        {usage?.plan.bulk && !file && (
+          <div className="mb-3 flex justify-center">
+            <Segmented value={mode} onChange={setMode} className="w-56" options={[{ value: "link", label: "One video" }, { value: "bulk", label: "Bulk (20)" }]} />
+          </div>
+        )}
+        {mode === "bulk" ? (
+          <Textarea rows={5} value={bulk} onChange={(e) => setBulk(e.target.value)} placeholder="Paste up to 20 YouTube links — one per line" />
+        ) : file ? (
+          <div className="anim-pop flex items-center gap-3 rounded-2xl bg-surface-2 p-3">
+            <div className="grad-brand flex h-12 w-12 items-center justify-center rounded-xl text-white"><UploadSimple weight="bold" className="h-5 w-5" /></div>
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-semibold">{file.name}</div>
-              <div className="text-xs text-ink-3">{(file.size / 1e6).toFixed(1)} MB</div>
-              {uploadPct !== null && <Progress value={uploadPct * 100} className="mt-2" />}
+              <div className="text-xs text-ink-3">{(file.size / 1e6).toFixed(1)} MB {uploadPct !== null && `· uploading ${Math.round(uploadPct * 100)}%`}</div>
+              {uploadPct !== null && <Progress value={uploadPct * 100} live className="mt-2" />}
             </div>
-            {uploadPct === null && (
-              <button onClick={() => setFile(null)} className="rounded-full p-2 text-ink-2 hover:bg-line" aria-label="Remove file">
-                <X className="h-4 w-4" />
-              </button>
-            )}
+            {uploadPct === null && <button onClick={() => setFile(null)} className="rounded-full p-2 text-ink-2 hover:bg-surface-3" aria-label="Remove file"><X className="h-4 w-4" /></button>}
           </div>
         ) : (
           <div className="flex flex-col gap-2 sm:flex-row">
-            <label className="flex h-13 flex-1 items-center gap-2 rounded-2xl border border-line bg-surface-2 px-4 focus-within:border-brand">
-              <Link2 className="h-5 w-5 shrink-0 text-ink-3" />
+            <label className="flex h-14 flex-1 items-center gap-2 rounded-2xl border border-line bg-surface-2 px-4 transition focus-within:border-brand focus-within:ring-4 focus-within:ring-brand/15">
+              <LinkSimple className="h-5 w-5 shrink-0 text-ink-3" />
               <input
                 ref={inputRef}
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="Drop a YouTube link"
+                placeholder={t("Drop a YouTube link")}
                 inputMode="url"
                 className="h-full w-full bg-transparent text-[15px] outline-none placeholder:text-ink-3"
-                onPaste={(e) => {
-                  const t = e.clipboardData.getData("text");
-                  if (t) {
-                    e.preventDefault();
-                    setUrl(t.trim());
-                  }
-                }}
               />
-              {url && (
-                <button onClick={() => setUrl("")} aria-label="Clear" className="text-ink-3">
-                  <X className="h-4 w-4" />
+              {url ? (
+                <button onClick={() => setUrl("")} aria-label="Clear" className="text-ink-3"><X className="h-4 w-4" /></button>
+              ) : (
+                <button onClick={paste} className="btn-soft flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-ink-2">
+                  <ClipboardText className="h-4 w-4" /> {t("Paste")}
                 </button>
               )}
             </label>
-            <Button variant="secondary" className="h-13 rounded-2xl" onClick={() => fileRef.current?.click()}>
-              <Upload className="h-4 w-4" /> Upload
+            <Button variant="secondary" className="h-14 rounded-2xl" onClick={() => fileRef.current?.click()}>
+              <UploadSimple className="h-5 w-5" /> {t("Upload")}
             </Button>
             <input ref={fileRef} type="file" accept="video/*" className="hidden" onChange={(e) => pickFile(e.target.files?.[0])} />
           </div>
         )}
 
-        {(previewLoading || preview) && !file && (
+        {mode === "link" && (previewLoading || preview) && !file && (
           <div className="anim-rise mt-3 flex gap-3 rounded-2xl bg-surface-2 p-2.5">
             {preview ? (
               <>
-                <img src={preview.thumbnail_url} alt="" className="aspect-video w-32 shrink-0 rounded-lg object-cover sm:w-40" />
+                <img src={preview.thumbnail_url} alt="" className="aspect-video w-32 shrink-0 rounded-xl object-cover sm:w-40" />
                 <div className="min-w-0 py-0.5">
                   <div className="line-clamp-2 text-sm font-semibold">{preview.title || "YouTube video"}</div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
-                    {preview.channel && <span className="inline-flex items-center gap-1"><Youtube className="h-3.5 w-3.5 text-red-400" />{preview.channel}</span>}
+                    {preview.channel && <span className="inline-flex items-center gap-1"><YoutubeLogo weight="fill" className="h-3.5 w-3.5 text-red-500" />{preview.channel}</span>}
                     {preview.duration_s > 0 && <span className="inline-flex items-center gap-1"><Clock className="h-3.5 w-3.5" />{fmtDuration(preview.duration_s)}</span>}
                   </div>
                   {tooLong && (
-                    <div className="mt-1.5 text-xs text-amber-300">
-                      Your plan processes {maxMin} min per video — we'll use the timeframe below.{" "}
-                      <button className="underline" onClick={() => openUpgrade()}>Upgrade</button>
+                    <div className="mt-1.5 text-xs text-amber-600 dark:text-amber-300">
+                      Your plan processes {maxMin} min per video — adjust the timeframe below. <button className="underline" onClick={() => openUpgrade()}>Upgrade</button>
                     </div>
                   )}
-                  {preview.error && <div className="mt-1.5 text-xs text-amber-300">{preview.error}</div>}
+                  {preview.error && <div className="mt-1.5 text-xs text-amber-600 dark:text-amber-300">{preview.error}</div>}
                 </div>
               </>
             ) : (
               <>
-                <div className="skeleton aspect-video w-32 rounded-lg sm:w-40" />
-                <div className="flex-1 space-y-2 py-1">
-                  <div className="skeleton h-4 w-4/5 rounded" />
-                  <div className="skeleton h-3 w-1/3 rounded" />
-                </div>
+                <div className="skeleton aspect-video w-32 rounded-xl sm:w-40" />
+                <div className="flex-1 space-y-2 py-1"><div className="skeleton h-4 w-4/5 rounded" /><div className="skeleton h-3 w-1/3 rounded" /></div>
               </>
             )}
           </div>
         )}
 
+        {team && (clients?.length || kits?.length) ? (
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <Select value={client} onChange={(e) => setClient(e.target.value)} aria-label="Client">
+              <option value="">No client</option>
+              {(clients ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </Select>
+            <Select value={kit} onChange={(e) => setKit(e.target.value)} aria-label="Brand kit">
+              <option value="">{client ? "Client's brand kit" : "No brand kit"}</option>
+              {(kits ?? []).map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
+            </Select>
+          </div>
+        ) : !team && kits?.length ? (
+          <div className="mt-3">
+            <Select value={kit} onChange={(e) => setKit(e.target.value)} aria-label="Brand kit">
+              <option value="">No brand kit</option>
+              {kits.map((k) => <option key={k.id} value={k.id}>Brand: {k.name}</option>)}
+            </Select>
+          </div>
+        ) : null}
+
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-          <button
-            type="button"
-            onClick={() => setShowOpts((s) => !s)}
-            className="flex h-11 items-center justify-center gap-2 rounded-xl px-3 text-sm font-medium text-ink-2 hover:bg-surface-2 sm:justify-start"
-          >
-            <SlidersHorizontal className="h-4 w-4" /> Customize
-            <ChevronDown className={clsx("h-4 w-4 transition", showOpts && "rotate-180")} />
+          <button type="button" onClick={() => setShowOpts((s) => !s)} className="flex h-11 items-center justify-center gap-2 rounded-xl px-3 text-sm font-medium text-ink-2 hover:bg-surface-2 sm:justify-start">
+            <SlidersHorizontal className="h-4 w-4" /> {t("Customize")}
+            <CaretDown className={clsx("h-4 w-4 transition", showOpts && "rotate-180")} />
           </button>
-          <Button size="lg" className="h-13 flex-1 rounded-2xl sm:ml-auto sm:max-w-xs" disabled={!ready} loading={create.isPending} onClick={() => create.mutate()}>
-            <Wand2 className="h-5 w-5" /> Get clips in 1 click
+          <Button size="lg" className="sheen h-14 flex-1 rounded-2xl sm:ml-auto sm:max-w-xs" disabled={!ready} loading={create.isPending} onClick={() => create.mutate()}>
+            {mode === "bulk" ? <ListPlus weight="bold" className="h-5 w-5" /> : <MagicWand weight="fill" className="h-5 w-5" />}
+            {mode === "bulk" ? `Clip ${bulkCount || ""} videos` : t("Get clips in 1 click")}
           </Button>
         </div>
 
@@ -254,74 +277,47 @@ export default function Home() {
           <div className="anim-rise mt-3 space-y-5 border-t border-line px-1 pt-4">
             <Field label="Clip length">
               <div className="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1">
-                {LENGTHS.map((x) => (
-                  <Chip key={x.v} active={opts.clip_length === x.v} onClick={() => setOpts({ ...opts, clip_length: x.v })}>
-                    {x.l}
-                  </Chip>
-                ))}
+                {LENGTHS.map((x) => <Chip key={x.v} active={opts.clip_length === x.v} onClick={() => setOpts({ ...opts, clip_length: x.v })}>{x.l}</Chip>)}
               </div>
             </Field>
             <Field label="Find specific moments (optional)">
-              <input
-                value={opts.prompt}
-                onChange={(e) => setOpts({ ...opts, prompt: e.target.value })}
-                maxLength={300}
-                placeholder='e.g. "moments about investing mistakes" or "funniest parts"'
-                className="h-11 w-full rounded-xl border border-line bg-surface-2 px-3.5 text-sm outline-none placeholder:text-ink-3 focus:border-brand"
-              />
+              <input value={opts.prompt} onChange={(e) => setOpts({ ...opts, prompt: e.target.value })} maxLength={300}
+                placeholder='e.g. "investing mistakes" or "funniest parts"'
+                className="h-11 w-full rounded-xl border border-line bg-surface-2 px-3.5 text-sm outline-none placeholder:text-ink-3 focus:border-brand" />
             </Field>
             <div className="grid gap-5 sm:grid-cols-2">
               <Field label="Genre">
-                <select
-                  value={opts.genre}
-                  onChange={(e) => setOpts({ ...opts, genre: e.target.value })}
-                  className="h-11 w-full rounded-xl border border-line bg-surface-2 px-3 text-sm capitalize outline-none"
-                >
-                  {GENRES.map((g) => (
-                    <option key={g} value={g}>{g === "auto" ? "Auto" : g}</option>
-                  ))}
-                </select>
+                <Select value={opts.genre} onChange={(e) => setOpts({ ...opts, genre: e.target.value })} className="capitalize">
+                  {GENRES.map((g) => <option key={g} value={g}>{g === "auto" ? "Auto" : g}</option>)}
+                </Select>
               </Field>
               <Field label="Spoken language">
-                <select
-                  value={opts.language}
-                  onChange={(e) => setOpts({ ...opts, language: e.target.value })}
-                  className="h-11 w-full rounded-xl border border-line bg-surface-2 px-3 text-sm outline-none"
-                >
-                  {LANGS.map(([v, l]) => (
-                    <option key={v} value={v}>{l}</option>
-                  ))}
-                </select>
+                <Select value={opts.language} onChange={(e) => setOpts({ ...opts, language: e.target.value })}>
+                  {LANGS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </Select>
               </Field>
             </div>
-            {preview && preview.duration_s > 0 && (
+            <div className="depth rounded-2xl p-3.5">
+              <Switch checked={opts.remove_fillers} onChange={(v) => setOpts({ ...opts, remove_fillers: v })} label="Remove filler words" hint='Cuts "um", "uh", "matlab"… automatically' />
+            </div>
+            {preview && preview.duration_s > 0 && mode === "link" && (
               <Field label={`Processing timeframe · ${fmtTime(opts.from ?? 0)} – ${fmtTime(opts.to ?? preview.duration_s)}`}>
                 <div className="grid grid-cols-2 gap-3">
-                  <input type="range" min={0} max={preview.duration_s} step={10} value={opts.from ?? 0}
-                    onChange={(e) => setOpts({ ...opts, from: Math.min(+e.target.value, (opts.to ?? preview.duration_s) - 60) })} aria-label="Start" />
-                  <input type="range" min={0} max={preview.duration_s} step={10} value={opts.to ?? preview.duration_s}
-                    onChange={(e) => setOpts({ ...opts, to: Math.max(+e.target.value, (opts.from ?? 0) + 60) })} aria-label="End" />
+                  <input type="range" min={0} max={preview.duration_s} step={10} value={opts.from ?? 0} aria-label="Start"
+                    onChange={(e) => setOpts({ ...opts, from: Math.min(+e.target.value, (opts.to ?? preview.duration_s) - 60) })} />
+                  <input type="range" min={0} max={preview.duration_s} step={10} value={opts.to ?? preview.duration_s} aria-label="End"
+                    onChange={(e) => setOpts({ ...opts, to: Math.max(+e.target.value, (opts.from ?? 0) + 60) })} />
                 </div>
               </Field>
             )}
             <Field label="Caption style">
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                {(templates ?? []).map((t) => (
-                  <TemplateSample key={t.id} template={t} selected={opts.template === t.id} onClick={() => setOpts({ ...opts, template: t.id })} />
-                ))}
+                {(templates ?? []).map((tp) => <TemplateSample key={tp.id} template={tp} selected={(opts.template ?? "karaoke") === tp.id} onClick={() => setOpts({ ...opts, template: tp.id })} />)}
               </div>
             </Field>
             <Field label="Aspect ratio">
-              <Segmented
-                value={opts.aspect}
-                onChange={(v) => setOpts({ ...opts, aspect: v })}
-                options={[
-                  { value: "9:16", label: "9:16 Shorts" },
-                  { value: "1:1", label: "1:1 Square" },
-                  { value: "4:5", label: "4:5 Feed" },
-                  { value: "16:9", label: "16:9 Wide" },
-                ]}
-              />
+              <Segmented value={opts.aspect ?? "9:16"} onChange={(v) => setOpts({ ...opts, aspect: v })}
+                options={[{ value: "9:16", label: "9:16 Reels" }, { value: "1:1", label: "1:1" }, { value: "4:5", label: "4:5 Feed" }, { value: "16:9", label: "16:9" }]} />
             </Field>
           </div>
         )}
@@ -329,34 +325,23 @@ export default function Home() {
 
       <section>
         <div className="mb-4 flex items-end justify-between">
-          <h2 className="text-lg font-bold">Recent projects</h2>
-          {list.length > 6 && <Link to="/projects" className="text-sm font-medium text-violet-300">View all</Link>}
+          <h2 className="text-lg font-bold">{t("Recent projects")}</h2>
+          {list.length > 6 && <Link to="/projects" className="text-sm font-semibold text-brand" viewTransition>View all</Link>}
         </div>
         {projects.isLoading ? (
           <ProjectGridSkeleton />
         ) : list.length ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="stagger grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {list.slice(0, 6).map((p) => (
-              <ProjectCard key={p.id} p={p} onDelete={(x) => confirm(`Delete "${x.title}" and its clips?`) && del.mutate(x)} />
+              <ProjectCard key={p.id} p={p} clientName={p.client_id ? clientMap[p.client_id]?.name : undefined} clientColor={p.client_id ? clientMap[p.client_id]?.color : undefined}
+                onDelete={(x) => confirm(`Delete "${x.title}" and its clips?`) && del.mutate(x)} />
             ))}
           </div>
         ) : (
-          <Empty
-            icon={<Wand2 className="h-8 w-8" />}
-            title="Your clips will show up here"
-            text="Paste a YouTube link above (podcasts, interviews and talking-head videos work best) or upload a video from your phone."
-          />
+          <Empty icon={<MagicWand weight="duotone" className="h-8 w-8" />} title="Your clips will show up here"
+            text="Paste a YouTube link above (podcasts, interviews and talking-head videos work best) or upload a video from your phone." />
         )}
       </section>
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-3">{label}</div>
-      {children}
     </div>
   );
 }

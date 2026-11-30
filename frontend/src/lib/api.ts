@@ -1,21 +1,26 @@
 const TOKEN_KEY = "ck_token";
+const WS_KEY = "ck_ws";
 
-export function getToken(): string | null {
+function ls(key: string): string | null {
   try {
-    return localStorage.getItem(TOKEN_KEY);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
 }
-
-export function setToken(t: string | null) {
+function lsSet(key: string, v: string | null) {
   try {
-    if (t) localStorage.setItem(TOKEN_KEY, t);
-    else localStorage.removeItem(TOKEN_KEY);
+    if (v) localStorage.setItem(key, v);
+    else localStorage.removeItem(key);
   } catch {
     /* private mode */
   }
 }
+
+export const getToken = () => ls(TOKEN_KEY);
+export const setToken = (t: string | null) => lsSet(TOKEN_KEY, t);
+export const getWorkspace = () => ls(WS_KEY);
+export const setWorkspace = (w: string | null) => lsSet(WS_KEY, w);
 
 export class ApiError extends Error {
   status: number;
@@ -42,10 +47,18 @@ function messageFrom(body: unknown, status: number): { message: string; code?: s
   return { message: status >= 500 ? "Server error. Please try again." : "Request failed" };
 }
 
+export function authHeaders(): Record<string, string> {
+  const h: Record<string, string> = {};
+  const t = getToken();
+  const w = getWorkspace();
+  if (t) h.Authorization = `Bearer ${t}`;
+  if (w) h["X-Workspace"] = w;
+  return h;
+}
+
 export async function api<T = unknown>(path: string, opts: RequestInit & { json?: unknown } = {}): Promise<T> {
   const headers = new Headers(opts.headers);
-  const t = getToken();
-  if (t) headers.set("Authorization", `Bearer ${t}`);
+  for (const [k, v] of Object.entries(authHeaders())) headers.set(k, v);
   let body = opts.body;
   if (opts.json !== undefined) {
     headers.set("Content-Type", "application/json");
@@ -54,7 +67,8 @@ export async function api<T = unknown>(path: string, opts: RequestInit & { json?
   let res: Response;
   try {
     res = await fetch(path, { ...opts, headers, body });
-  } catch {
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
     throw new ApiError(0, messageFrom(null, 0).message);
   }
   const text = await res.text();
@@ -62,15 +76,37 @@ export async function api<T = unknown>(path: string, opts: RequestInit & { json?
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    data = null;
+    data = text;
   }
   if (!res.ok) {
     const { message, code } = messageFrom(data, res.status);
-    if (res.status === 401 && t) {
+    if (res.status === 401 && getToken()) {
       setToken(null);
       window.dispatchEvent(new Event("ck:logout"));
     }
     throw new ApiError(res.status, message, code);
   }
   return data as T;
+}
+
+/** Open an authenticated HTML/file response (e.g. invoice) in a new tab. */
+export async function openAuthed(path: string) {
+  const w = window.open("", "_blank");
+  const res = await fetch(path, { headers: authHeaders() });
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  if (w) w.location.href = url;
+  else window.location.href = url;
+}
+
+/** Download an authenticated file (zip, srt...) */
+export async function downloadAuthed(path: string, filename: string) {
+  const res = await fetch(path, { headers: authHeaders() });
+  if (!res.ok) throw new ApiError(res.status, messageFrom(await res.json().catch(() => null), res.status).message);
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }

@@ -1,20 +1,20 @@
+import { ArrowsClockwise, Copy, DownloadSimple, ShareNetwork, Sparkle } from "@phosphor-icons/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, RefreshCw, Share2, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { api, ApiError } from "../lib/api";
 import { slug } from "../lib/format";
 import { openUpgrade } from "../lib/hooks";
 import type { Clip } from "../lib/types";
-import { Button, Progress, useToast } from "./ui";
+import { BrandIcon, platformName } from "./BrandIcon";
+import { Button, Confetti, Progress, Sheet, useToast } from "./ui";
 
-export function downloadUrl(c: Clip): string {
+export function downloadUrl(c: { video_url: string; title: string }): string {
   if (!c.video_url) return "";
   return `${c.video_url}&download=1&name=${encodeURIComponent(slug(c.title) + ".mp4")}`;
 }
 
-export function postText(c: Clip): string {
-  const tags = (c.hashtags ?? []).join(" ");
-  return [c.caption_text || c.title, tags].filter(Boolean).join("\n\n");
+export function postText(c: { caption_text: string; title: string; hashtags: string[] }): string {
+  return [c.caption_text || c.title, (c.hashtags ?? []).join(" ")].filter(Boolean).join("\n\n");
 }
 
 export function useExportClip(projectId?: string) {
@@ -23,33 +23,34 @@ export function useExportClip(projectId?: string) {
   return useMutation({
     mutationFn: (id: string) => api<{ clip: Clip }>(`/api/clips/${id}/export`, { method: "POST" }),
     onSuccess: (r) => {
-      qc.setQueryData(["clip", r.clip.id], (old: { clip: Clip } | undefined) => (old ? { ...old, clip: r.clip } : old));
       if (projectId) qc.invalidateQueries({ queryKey: ["project", projectId] });
       qc.invalidateQueries({ queryKey: ["clip", r.clip.id] });
     },
-    onError: (e) => {
-      if (e instanceof ApiError && e.status === 402) openUpgrade(e.message);
-      else toast((e as Error).message, "error");
-    },
+    onError: (e) => (e instanceof ApiError && e.status === 402 ? openUpgrade(e.message) : toast((e as Error).message, "error")),
   });
 }
 
-export function ShareButton({ clip, compact }: { clip: Clip; compact?: boolean }) {
+const SHARE_TO = ["instagram", "youtube", "tiktok", "whatsapp", "facebook", "linkedin", "x", "threads"];
+
+/** Share sheet with platform icons → native share (file) where supported, else download + copy caption. */
+export function ShareButton({ clip, compact, size = "sm" }: { clip: Pick<Clip, "video_url" | "title" | "caption_text" | "hashtags">; compact?: boolean; size?: "sm" | "md" }) {
   const toast = useToast();
-  const [busy, setBusy] = useState(false);
-  const share = async () => {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const share = async (platform: string) => {
     const text = postText(clip);
     try {
       await navigator.clipboard?.writeText(text);
     } catch {
       /* ignore */
     }
-    setBusy(true);
+    setBusy(platform);
     try {
       const blob = await fetch(clip.video_url).then((r) => r.blob());
       const file = new File([blob], `${slug(clip.title)}.mp4`, { type: "video/mp4" });
       if (navigator.canShare?.({ files: [file] })) {
         await navigator.share({ files: [file], title: clip.title, text });
+        setOpen(false);
         return;
       }
       const a = document.createElement("a");
@@ -57,47 +58,63 @@ export function ShareButton({ clip, compact }: { clip: Clip; compact?: boolean }
       a.download = file.name;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      toast("Downloaded. Caption copied — paste it when you post!", "ok");
+      toast(`Downloaded. Caption copied — open ${platformName(platform)} and paste!`, "ok");
+      setOpen(false);
     } catch (e) {
       if ((e as Error).name !== "AbortError") toast("Couldn't share. Try Download instead.", "error");
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
   return (
-    <Button size="sm" onClick={share} loading={busy} className={compact ? "flex-1" : ""}>
-      {!busy && <Share2 className="h-4 w-4" />} Share
-    </Button>
+    <>
+      <Button size={size} onClick={() => setOpen(true)} className={compact ? "flex-1" : ""}>
+        <ShareNetwork weight="bold" className="h-4 w-4" /> Share
+      </Button>
+      <Sheet open={open} onClose={() => setOpen(false)} title="Share clip">
+        <p className="mb-4 text-sm text-ink-2">Pick an app. We'll hand over the video and copy your caption + hashtags.</p>
+        <div className="stagger grid grid-cols-4 gap-3">
+          {SHARE_TO.map((p) => (
+            <button key={p} onClick={() => share(p)} disabled={!!busy} className="flex flex-col items-center gap-1.5 rounded-2xl p-2 transition hover:bg-surface-2 active:scale-95">
+              <span className={busy === p ? "animate-pulse" : ""}>
+                <BrandIcon id={p} size={48} />
+              </span>
+              <span className="text-[11px] text-ink-2">{platformName(p)}</span>
+            </button>
+          ))}
+        </div>
+        <div className="mt-4 flex gap-2">
+          <a href={downloadUrl(clip)} className="flex-1">
+            <Button variant="secondary" className="w-full"><DownloadSimple className="h-4 w-4" /> Download MP4</Button>
+          </a>
+          <CopyCaption clip={clip} />
+        </div>
+      </Sheet>
+    </>
   );
 }
 
-export function CopyCaption({ clip }: { clip: Clip }) {
+export function CopyCaption({ clip }: { clip: Pick<Clip, "caption_text" | "title" | "hashtags"> }) {
   const toast = useToast();
   return (
-    <Button
-      size="sm"
-      variant="ghost"
-      onClick={() => {
-        navigator.clipboard?.writeText(postText(clip)).then(() => toast("Caption + hashtags copied", "ok"));
-      }}
-    >
+    <Button variant="secondary" onClick={() => navigator.clipboard?.writeText(postText(clip)).then(() => toast("Caption + hashtags copied", "ok"))}>
       <Copy className="h-4 w-4" /> Copy caption
     </Button>
   );
 }
 
-/** Export / progress / download+share block used on clip cards and in the editor. */
 export function ExportBlock({ clip, projectId, full }: { clip: Clip; projectId?: string; full?: boolean }) {
   const exp = useExportClip(projectId);
+  const [party, setParty] = useState(false);
   const st = clip.export_status;
   if (st === "queued" || st === "rendering") {
     return (
       <div className="w-full space-y-1.5">
         <div className="flex justify-between text-xs text-ink-2">
           <span>{clip.export_stage || (st === "queued" ? "Waiting in queue" : "Rendering")}</span>
-          <span>{Math.round(clip.export_progress)}%</span>
+          <span className="tabular">{Math.round(clip.export_progress)}%</span>
         </div>
-        <Progress value={clip.export_progress} />
+        <Progress value={clip.export_progress} live />
       </div>
     );
   }
@@ -107,7 +124,7 @@ export function ExportBlock({ clip, projectId, full }: { clip: Clip; projectId?:
         <ShareButton clip={clip} compact />
         <a href={downloadUrl(clip)} className="flex-1">
           <Button size="sm" variant="secondary" className="w-full">
-            <Download className="h-4 w-4" /> {full ? "Download MP4" : "Download"}
+            <DownloadSimple className="h-4 w-4" /> {full ? "Download MP4" : "Save"}
           </Button>
         </a>
       </div>
@@ -115,9 +132,29 @@ export function ExportBlock({ clip, projectId, full }: { clip: Clip; projectId?:
   }
   return (
     <div className="w-full space-y-1.5">
-      {st === "failed" && <div className="text-xs text-red-300">{clip.export_error || "Export failed"}</div>}
-      <Button size="sm" className="w-full" loading={exp.isPending} onClick={() => exp.mutate(clip.id)}>
-        {st === "outdated" || st === "failed" ? <RefreshCw className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
+      <Confetti show={party} />
+      {st === "failed" && <div className="text-xs text-red-500">{clip.export_error || "Export failed"}</div>}
+      <Button
+        size="sm"
+        className="w-full"
+        loading={exp.isPending}
+        onClick={() =>
+          exp.mutate(clip.id, {
+            onSuccess: () => {
+              try {
+                if (!localStorage.getItem("ck_first_export")) {
+                  localStorage.setItem("ck_first_export", "1");
+                  setParty(true);
+                  setTimeout(() => setParty(false), 1600);
+                }
+              } catch {
+                /* ignore */
+              }
+            },
+          })
+        }
+      >
+        {st === "outdated" || st === "failed" ? <ArrowsClockwise className="h-4 w-4" /> : <Sparkle weight="fill" className="h-4 w-4" />}
         {st === "outdated" ? "Re-export with changes" : st === "failed" ? "Try again" : "Export clip"}
       </Button>
     </div>

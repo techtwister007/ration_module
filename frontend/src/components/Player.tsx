@@ -1,4 +1,4 @@
-import { Pause, Play } from "lucide-react";
+import { Pause, Play } from "@phosphor-icons/react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 /* ----------------------------------------------------------------------------
@@ -113,7 +113,7 @@ export const VideoPlayer = forwardRef<
 });
 
 /** Drives a PlayerHandle inside [start,end] with looping; reports relative time. */
-export function useClipClock(handle: React.RefObject<PlayerHandle | null>, start: number, end: number) {
+export function useClipClock(handle: React.RefObject<PlayerHandle | null>, start: number, end: number, skip: [number, number][] = []) {
   const [t, setT] = useState(0);
   const [playing, setPlaying] = useState(false);
   const raf = useRef(0);
@@ -123,12 +123,15 @@ export function useClipClock(handle: React.RefObject<PlayerHandle | null>, start
       const now = h.time();
       if (now >= end - 0.05 || now < start - 1) {
         if (h.playing()) h.seek(start);
+      } else if (h.playing()) {
+        const cut = skip.find(([a, b]) => now >= a && now < b - 0.03);
+        if (cut) h.seek(cut[1]);
       }
       setT(Math.max(0, now - start));
       setPlaying(h.playing());
     }
     raf.current = requestAnimationFrame(tick);
-  }, [handle, start, end]);
+  }, [handle, start, end, skip]);
   useEffect(() => {
     raf.current = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf.current);
@@ -155,7 +158,7 @@ export function PlayButton({ playing, onClick, className }: { playing: boolean; 
       aria-label={playing ? "Pause" : "Play"}
       className={`flex h-11 w-11 items-center justify-center rounded-full bg-white text-black shadow-lg transition active:scale-95 ${className ?? ""}`}
     >
-      {playing ? <Pause className="h-5 w-5 fill-black" /> : <Play className="ml-0.5 h-5 w-5 fill-black" />}
+      {playing ? <Pause weight="fill" className="h-5 w-5" /> : <Play weight="fill" className="ml-0.5 h-5 w-5" />}
     </button>
   );
 }

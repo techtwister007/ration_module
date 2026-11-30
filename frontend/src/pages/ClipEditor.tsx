@@ -1,74 +1,88 @@
+import {
+  ArrowArcLeft, ArrowArcRight, ArrowLeft, CalendarPlus, ChatCircleDots, Check, CircleNotch, Crop, FileArrowDown, Image as ImageIcon,
+  MagicWand, Minus, Palette, Plus, Scissors, Subtitles, TextAa, TextT, Translate,
+} from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import {
-  ArrowLeft, Captions, Check, Crop, FileText, Heading, Loader2, Minus, Plus, RotateCcw, Scissors, Type,
-} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { CaptionOverlay, pageWords, TemplateSample } from "../components/CaptionOverlay";
 import { CopyCaption, ExportBlock } from "../components/ClipActions";
+import { CoverMaker } from "../components/CoverMaker";
 import { PlayButton, useClipClock, VideoPlayer, YouTubePlayer, type PlayerHandle } from "../components/Player";
-import { Button, Segmented, Spinner, useToast } from "../components/ui";
-import { api } from "../lib/api";
-import { useAuth } from "../lib/auth";
-import { fmtPrecise, fmtTime } from "../lib/format";
-import { useTemplates } from "../lib/hooks";
-import type { Clip, ClipEdits, Project, Word } from "../lib/types";
-import { ScoreBadge } from "./ProjectPage";
+import { ScheduleSheet } from "../components/ScheduleSheet";
+import { Badge, Button, Chip, Segmented, Select, Skeleton, Switch, Textarea, useToast } from "../components/ui";
+import { api, downloadAuthed } from "../lib/api";
+import { isTeam, useAuth } from "../lib/auth";
+import { fmtPrecise, fmtTime, slug, timeAgo } from "../lib/format";
+import { useKits, useMediaQuery, useTemplates } from "../lib/hooks";
+import type { Clip, ClipEdits, CommentT, Project, Template, Word } from "../lib/types";
+import { LANGS } from "./Home";
+import { ScoreBadge, STATUS_LABEL } from "./ProjectPage";
 
-interface ClipData {
-  clip: Clip;
-  project: Project;
-  words: Word[];
-  window: [number, number];
+interface Payload {
+  clip: Clip; project: Project; words: Word[]; window: [number, number]; preview: { url: string; start: number } | null;
+  fillers: Word[]; strong_fillers: Word[]; silences: [number, number][]; cuts: [number, number][]; comments: CommentT[]; ai: boolean; plan: string;
 }
-
-type Tab = "captions" | "trim" | "layout" | "hook" | "post";
-const TABS: { id: Tab; label: string; icon: typeof Captions }[] = [
-  { id: "captions", label: "Captions", icon: Captions },
-  { id: "trim", label: "Trim", icon: Scissors },
-  { id: "layout", label: "Layout", icon: Crop },
-  { id: "hook", label: "Hook", icon: Heading },
-  { id: "post", label: "Post", icon: FileText },
+interface Draft { start: number; end: number; title: string; caption_text: string; edits: ClipEdits }
+type Tool = "captions" | "cut" | "trim" | "layout" | "hook" | "cover" | "brand" | "post";
+const TOOLS: { id: Tool; label: string; icon: typeof Subtitles }[] = [
+  { id: "captions", label: "Captions", icon: Subtitles }, { id: "cut", label: "Cut", icon: Scissors }, { id: "trim", label: "Trim", icon: TextT },
+  { id: "layout", label: "Layout", icon: Crop }, { id: "hook", label: "Hook", icon: TextAa }, { id: "cover", label: "Cover", icon: ImageIcon },
+  { id: "brand", label: "Brand", icon: Palette }, { id: "post", label: "Post", icon: ChatCircleDots },
 ];
+const ASPECT: Record<string, number> = { "9:16": 9 / 16, "1:1": 1, "4:5": 4 / 5, "16:9": 16 / 9 };
+const SWATCHES = ["#FFFFFF", "#FFE500", "#22FF55", "#00E5FF", "#FF3DCB", "#FF6A00", "#8B5CF6"];
 
-const ASPECT_RATIO: Record<string, number> = { "9:16": 9 / 16, "1:1": 1, "4:5": 4 / 5, "16:9": 16 / 9 };
+function merge(cuts: [number, number][]): [number, number][] {
+  const s = [...cuts].sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const [a, b] of s) {
+    if (out.length && a <= out[out.length - 1][1] + 0.05) out[out.length - 1][1] = Math.max(out[out.length - 1][1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
 
 export default function ClipEditor() {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
   const qc = useQueryClient();
   const toast = useToast();
-  const { usage } = useAuth();
+  const desktop = useMediaQuery("(min-width: 1024px)");
   const { data: templates } = useTemplates();
   const q = useQuery({
     queryKey: ["clip", id],
-    queryFn: () => api<ClipData>(`/api/clips/${id}`),
+    queryFn: () => api<Payload>(`/api/clips/${id}`),
     refetchInterval: (qq) => {
-      const s = qq.state.data?.clip.export_status;
-      return s === "queued" || s === "rendering" ? 1500 : false;
+      const c = qq.state.data?.clip;
+      return c && (["queued", "rendering"].includes(c.export_status) || c.preview_status === "queued") ? 2500 : false;
     },
   });
   const data = q.data;
-  const [tab, setTab] = useState<Tab>((params.get("tab") as Tab) || "captions");
-  const [draft, setDraft] = useState<{ start: number; end: number; title: string; caption_text: string; edits: ClipEdits } | null>(null);
+  const [tool, setTool] = useState<Tool>((params.get("tab") as Tool) || "captions");
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [hist, setHist] = useState<{ past: Draft[]; future: Draft[] }>({ past: [], future: [] });
   const [saving, setSaving] = useState<"idle" | "saving" | "saved">("idle");
   const [view, setView] = useState<"edit" | "final">("edit");
+  const [cutMode, setCutMode] = useState(false);
   const dirty = useRef(false);
+  const t0 = useRef(0);
+  const player = useRef<PlayerHandle>(null);
 
   useEffect(() => {
     if (data && !draft) {
       setDraft({ start: data.clip.start, end: data.clip.end, title: data.clip.title, caption_text: data.clip.caption_text, edits: data.clip.edits });
       if (data.clip.export_status === "done") setView("final");
+      if (data.project.source_type === "youtube" && !data.preview && data.clip.preview_status !== "queued")
+        api(`/api/clips/${id}/preview`, { method: "POST" }).then(() => qc.invalidateQueries({ queryKey: ["clip", id] })).catch(() => undefined);
     }
-  }, [data, draft]);
+  }, [data, draft, id, qc]);
 
-  // debounced autosave
   const save = useMutation({
-    mutationFn: (d: NonNullable<typeof draft>) =>
-      api<{ clip: Clip }>(`/api/clips/${id}`, { method: "PATCH", json: d }),
+    mutationFn: (d: Draft) => api<Payload>(`/api/clips/${id}`, { method: "PATCH", json: d }),
     onSuccess: (r) => {
-      qc.setQueryData<ClipData>(["clip", id], (old) => (old ? { ...old, clip: r.clip } : old));
+      qc.setQueryData<Payload>(["clip", id], r);
       qc.invalidateQueries({ queryKey: ["project", r.clip.project_id] });
       setSaving("saved");
     },
@@ -80,325 +94,502 @@ export default function ClipEditor() {
   useEffect(() => {
     if (!draft || !dirty.current) return;
     setSaving("saving");
-    const t = setTimeout(() => save.mutate(draft), 700);
-    return () => clearTimeout(t);
+    const tm = setTimeout(() => save.mutate(draft), 650);
+    return () => clearTimeout(tm);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft]);
-  const update = useCallback((patch: Partial<NonNullable<typeof draft>>) => {
+
+  const commit = useCallback((next: (d: Draft) => Draft) => {
     dirty.current = true;
-    setDraft((d) => (d ? { ...d, ...patch } : d));
+    setDraft((d) => {
+      if (!d) return d;
+      const now = Date.now();
+      if (now - t0.current > 600) setHist((h) => ({ past: [...h.past.slice(-49), d], future: [] }));
+      t0.current = now;
+      return next(d);
+    });
   }, []);
-  const updateEdits = useCallback(
-    (patch: Partial<ClipEdits>) => {
-      dirty.current = true;
-      setDraft((d) => (d ? { ...d, edits: { ...d.edits, ...patch } } : d));
-    },
-    [],
+  const update = useCallback((p: Partial<Draft>) => commit((d) => ({ ...d, ...p })), [commit]);
+  const edit = useCallback((p: Partial<ClipEdits>) => commit((d) => ({ ...d, edits: { ...d.edits, ...p } })), [commit]);
+  const undo = () => setHist((h) => {
+    if (!h.past.length || !draft) return h;
+    dirty.current = true;
+    setDraft(h.past[h.past.length - 1]);
+    return { past: h.past.slice(0, -1), future: [draft, ...h.future] };
+  });
+  const redo = () => setHist((h) => {
+    if (!h.future.length || !draft) return h;
+    dirty.current = true;
+    setDraft(h.future[0]);
+    return { past: [...h.past, draft], future: h.future.slice(1) };
+  });
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      }
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  });
+
+  // effective cuts (instant client-side version of what the server will render)
+  const cuts = useMemo<[number, number][]>(() => {
+    if (!data || !draft) return [];
+    const c: [number, number][] = [...((draft.edits.cuts ?? []) as [number, number][])];
+    if (draft.edits.remove_fillers) for (const w of draft.edits.aggressive_fillers ? data.fillers : data.strong_fillers) c.push([w[0] - 0.02, w[1] + 0.02]);
+    if (draft.edits.remove_silences) c.push(...data.silences);
+    return merge(c.filter(([a, b]) => b > draft.start && a < draft.end));
+  }, [data, draft]);
+
+  if (q.isLoading || !data || !draft) return <EditorSkeleton />;
+  const { clip, project } = data;
+  const template = templates?.find((tp) => tp.id === (draft.edits.template ?? "karaoke"));
+  const finalReady = clip.export_status === "done" && !!clip.video_url;
+  const saved = cuts.reduce((s, [a, b]) => s + (b - a), 0);
+
+  const panel = (
+    <ToolPanel tool={tool} data={data} draft={draft} cuts={cuts} update={update} edit={edit} templates={templates ?? []}
+      cutMode={cutMode} setCutMode={setCutMode} onPayload={(p) => { qc.setQueryData(["clip", id], p); setDraft((d) => (d ? { ...d, edits: p.clip.edits } : d)); }} />
   );
 
-  if (q.isLoading || !data || !draft) return <div className="flex justify-center py-24"><Spinner className="h-7 w-7" /></div>;
-  const { clip, project } = data;
-  const template = templates?.find((t) => t.id === (draft.edits.template ?? "karaoke"));
-  const finalReady = clip.export_status === "done" && !!clip.video_url;
-
   return (
-    <div className="flex min-h-dvh flex-col">
-      {/* top bar */}
-      <header className="sticky top-0 z-30 -mx-4 flex h-14 items-center gap-2 border-b border-line bg-bg px-3 lg:-mx-8 lg:px-6">
-        <Link to={`/projects/${project.id}`} className="rounded-full p-2 text-ink-2 hover:bg-surface-2" aria-label="Back">
-          <ArrowLeft className="h-5 w-5" />
-        </Link>
-        <input
-          value={draft.title}
-          onChange={(e) => update({ title: e.target.value })}
-          className="min-w-0 flex-1 truncate rounded-lg bg-transparent px-2 py-1 text-sm font-semibold outline-none hover:bg-surface-2 focus:bg-surface-2"
-          aria-label="Clip title"
-        />
-        <span className="hidden items-center gap-1 text-xs text-ink-3 sm:flex">
-          {saving === "saving" ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Saving</> : saving === "saved" ? <><Check className="h-3.5 w-3.5" /> Saved</> : null}
-        </span>
-        <ScoreBadge score={clip.score} />
+    <div className="-mx-4 flex min-h-dvh flex-col lg:mx-0">
+      <header className="glass pt-safe sticky top-0 z-30 border-b">
+        <div className="flex h-14 items-center gap-1.5 px-3">
+          <Link to={`/projects/${project.id}`} viewTransition className="rounded-full p-2 text-ink-2 hover:bg-surface-2" aria-label="Back"><ArrowLeft className="h-5 w-5" /></Link>
+          <input value={draft.title} onChange={(e) => update({ title: e.target.value })} aria-label="Clip title"
+            className="min-w-0 flex-1 truncate rounded-lg bg-transparent px-2 py-1 text-sm font-semibold outline-none hover:bg-surface-2 focus:bg-surface-2" />
+          <span className="hidden w-16 items-center gap-1 text-xs text-ink-3 sm:flex">
+            {saving === "saving" ? <><CircleNotch className="h-3.5 w-3.5 animate-spin" /> Saving</> : saving === "saved" ? <><Check className="h-3.5 w-3.5 text-emerald-500" /> Saved</> : null}
+          </span>
+          <button onClick={undo} disabled={!hist.past.length} className="rounded-lg p-2 text-ink-2 disabled:opacity-30" aria-label="Undo"><ArrowArcLeft className="h-5 w-5" /></button>
+          <button onClick={redo} disabled={!hist.future.length} className="rounded-lg p-2 text-ink-2 disabled:opacity-30" aria-label="Redo"><ArrowArcRight className="h-5 w-5" /></button>
+          <ScoreBadge score={clip.score} className="ml-1 hidden sm:flex" />
+        </div>
       </header>
 
-      <div className="grid flex-1 gap-5 pt-4 lg:grid-cols-[minmax(0,1fr)_380px] lg:gap-8">
-        {/* preview column */}
+      <div className="grid flex-1 gap-4 px-4 pt-3 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-8 lg:px-0">
         <div className="flex flex-col items-center gap-3">
           {finalReady && (
-            <Segmented
-              value={view}
-              onChange={setView}
-              options={[
-                { value: "final", label: clip.export_status === "done" ? "Final export" : "Final" },
-                { value: "edit", label: "Edit preview" },
-              ]}
-            />
+            <Segmented value={view} onChange={setView} className="w-64" options={[{ value: "final", label: "Final export" }, { value: "edit", label: "Edit preview" }]} />
           )}
           {view === "final" && finalReady ? (
-            <div className="w-full max-w-[min(100%,360px)] overflow-hidden rounded-2xl bg-black" style={{ aspectRatio: ASPECT_RATIO[draft.edits.aspect ?? "9:16"] }}>
+            <div className="anim-pop w-full max-w-[min(100%,340px)] overflow-hidden rounded-3xl bg-black shadow-2xl" style={{ aspectRatio: ASPECT[draft.edits.aspect ?? "9:16"] }}>
               <video src={clip.video_url} poster={clip.thumb_url} controls playsInline className="h-full w-full object-contain" />
             </div>
           ) : (
-            <Stage
-              data={data}
-              draft={draft}
-              template={template}
-              watermark={usage?.plan.watermark ? "Made with ClipKaro" : ""}
-            />
+            <Stage data={data} draft={draft} template={template} cuts={cuts} player={player} cutMode={cutMode}
+              onToggleWord={(w) => {
+                const manual = (draft.edits.cuts ?? []) as [number, number][];
+                const hit = manual.findIndex(([a, b]) => a <= w[0] + 0.01 && b >= w[1] - 0.01);
+                edit({ cuts: hit >= 0 ? manual.filter((_, i) => i !== hit) : [...manual, [+(w[0] - 0.02).toFixed(3), +(w[1] + 0.02).toFixed(3)]] });
+              }} />
           )}
+          {saved > 0.2 && <div className="text-xs text-ink-3"><Scissors className="mr-1 inline h-3.5 w-3.5 text-brand" />{saved.toFixed(1)}s removed · final length {(draft.end - draft.start - saved).toFixed(1)}s</div>}
           <div className="w-full max-w-md">
             <ExportBlock clip={clip} projectId={project.id} full />
-            {clip.export_status === "outdated" && (
-              <p className="mt-2 text-center text-xs text-amber-300">You changed this clip since the last export.</p>
-            )}
+            {clip.export_status === "outdated" && <p className="mt-2 text-center text-xs text-amber-600 dark:text-amber-300">You changed this clip since the last export.</p>}
+            {clip.export_expires_at && clip.export_status === "done" && <p className="mt-2 text-center text-[11px] text-ink-3">Download link kept until {new Date(clip.export_expires_at).toLocaleDateString()}</p>}
           </div>
+          {!desktop && <div className="h-[46vh] w-full" />}
         </div>
 
-        {/* controls column */}
-        <div className="min-w-0">
-          <div className="no-scrollbar sticky top-14 z-20 -mx-4 flex gap-1 overflow-x-auto border-b border-line bg-bg px-4 py-2 lg:mx-0 lg:rounded-xl lg:border lg:bg-surface lg:p-1">
-            {TABS.map((t) => (
-              <button
-                key={t.id}
-                onClick={() => setTab(t.id)}
-                className={clsx(
-                  "flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold",
-                  tab === t.id ? "bg-surface-2 text-white lg:bg-bg" : "text-ink-2",
-                )}
-              >
-                <t.icon className="h-4 w-4" /> {t.label}
-              </button>
-            ))}
+        {desktop ? (
+          <div className="min-w-0">
+            <div className="depth sticky top-16 z-20 grid grid-cols-4 gap-1 rounded-2xl p-1.5">
+              {TOOLS.map((tl) => (
+                <button key={tl.id} onClick={() => setTool(tl.id)} className={clsx("flex flex-col items-center gap-1 rounded-xl py-2 text-[11px] font-semibold transition", tool === tl.id ? "bg-brand/12 text-ink" : "text-ink-2 hover:bg-surface-2")}>
+                  <tl.icon className={clsx("h-5 w-5", tool === tl.id && "text-brand")} weight={tool === tl.id ? "duotone" : "regular"} />{tl.label}
+                </button>
+              ))}
+            </div>
+            <div key={tool} className="anim-rise py-5">{panel}</div>
           </div>
-          <div className="py-4">
-            {tab === "captions" && (
-              <CaptionsPanel data={data} draft={draft} templates={templates ?? []} onTemplate={(t) => updateEdits({ template: t })}
-                onCaptions={(c) => updateEdits({ captions: c })} />
-            )}
-            {tab === "trim" && <TrimPanel data={data} draft={draft} onChange={(s, e) => update({ start: s, end: e })} />}
-            {tab === "layout" && (
-              <div className="space-y-6">
-                <Section title="Aspect ratio">
-                  <Segmented
-                    value={draft.edits.aspect ?? "9:16"}
-                    onChange={(v) => updateEdits({ aspect: v })}
-                    options={[{ value: "9:16", label: "9:16" }, { value: "1:1", label: "1:1" }, { value: "4:5", label: "4:5" }, { value: "16:9", label: "16:9" }]}
-                  />
-                </Section>
-                <Section title="Framing">
-                  <div className="grid grid-cols-3 gap-2">
-                    {([
-                      ["auto", "Auto", "Follows the speaker's face"],
-                      ["center", "Center", "Fixed center crop"],
-                      ["fit", "Fit", "Whole frame + blurred fill"],
-                    ] as const).map(([v, l, d]) => (
-                      <button key={v} onClick={() => updateEdits({ layout: v })}
-                        className={clsx("rounded-xl border p-3 text-left", (draft.edits.layout ?? "auto") === v ? "border-brand bg-brand/10" : "border-line bg-surface-2")}>
-                        <div className="text-sm font-semibold">{l}</div>
-                        <div className="mt-0.5 text-[11px] leading-tight text-ink-3">{d}</div>
-                      </button>
-                    ))}
-                  </div>
-                  <p className="mt-2 text-xs text-ink-3">Auto-framing is applied during export.</p>
-                </Section>
-              </div>
-            )}
-            {tab === "hook" && (
-              <div className="space-y-4">
-                <label className="flex items-center justify-between rounded-xl border border-line bg-surface-2 p-3">
-                  <span>
-                    <span className="block text-sm font-semibold">Show hook title</span>
-                    <span className="text-xs text-ink-3">Big text in the first 3 seconds stops the scroll</span>
-                  </span>
-                  <input type="checkbox" className="h-5 w-5 accent-violet-500" checked={draft.edits.show_hook ?? true}
-                    onChange={(e) => updateEdits({ show_hook: e.target.checked })} />
-                </label>
-                <textarea
-                  value={draft.edits.hook_text ?? clip.hook}
-                  onChange={(e) => updateEdits({ hook_text: e.target.value })}
-                  maxLength={80}
-                  rows={2}
-                  className="w-full rounded-xl border border-line bg-surface-2 p-3 text-sm outline-none focus:border-brand"
-                  placeholder="e.g. Nobody tells you this about money"
-                />
-              </div>
-            )}
-            {tab === "post" && (
-              <div className="space-y-4">
-                <Section title="Post caption">
-                  <textarea value={draft.caption_text} onChange={(e) => update({ caption_text: e.target.value })} rows={5}
-                    className="w-full rounded-xl border border-line bg-surface-2 p-3 text-sm outline-none focus:border-brand" />
-                </Section>
-                <div className="flex flex-wrap gap-2">
-                  {clip.hashtags.map((h) => <span key={h} className="rounded-full bg-surface-2 px-2.5 py-1 text-xs text-violet-200">{h}</span>)}
-                </div>
-                <CopyCaption clip={{ ...clip, caption_text: draft.caption_text }} />
-                {clip.reason && (
-                  <Section title="Why this clip">
-                    <p className="text-sm text-ink-2">{clip.reason}</p>
-                  </Section>
-                )}
-              </div>
-            )}
+        ) : (
+          <div className="glass pb-safe fixed inset-x-0 bottom-0 z-30 border-t">
+            <div key={tool} className="anim-rise max-h-[34vh] overflow-y-auto px-4 pb-2 pt-3">{panel}</div>
+            <div className="no-scrollbar flex gap-1 overflow-x-auto border-t border-line px-2 py-1.5">
+              {TOOLS.map((tl) => (
+                <button key={tl.id} onClick={() => setTool(tl.id)} className={clsx("flex min-w-16 flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 text-[10px] font-semibold transition active:scale-95", tool === tl.id ? "text-ink" : "text-ink-3")}>
+                  <tl.icon className={clsx("h-6 w-6 transition", tool === tl.id && "scale-110 text-brand")} weight={tool === tl.id ? "fill" : "regular"} />{tl.label}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
 }
 
-function Section({ title, children, right }: { title: string; children: React.ReactNode; right?: React.ReactNode }) {
+function EditorSkeleton() {
   return (
-    <section>
-      <div className="mb-2 flex items-center justify-between">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-3">{title}</h3>
-        {right}
-      </div>
-      {children}
-    </section>
+    <div className="grid gap-6 pt-4 lg:grid-cols-[1fr_400px]">
+      <div className="flex flex-col items-center gap-3"><Skeleton className="aspect-[9/16] w-full max-w-[340px] rounded-3xl" /><Skeleton className="h-11 w-full max-w-md" /></div>
+      <div className="hidden space-y-3 lg:block"><Skeleton className="h-16" /><Skeleton className="h-64" /></div>
+    </div>
   );
 }
 
-function clipWords(data: ClipData, start: number, end: number, override?: Word[] | null): Word[] {
-  const src = override && override.length ? override : data.words;
-  return src.filter((w) => w[1] > start && w[0] < end);
-}
-
-/* ------------------------------------------------------------------ preview */
-function Stage({
-  data, draft, template, watermark,
-}: {
-  data: ClipData;
-  draft: { start: number; end: number; edits: ClipEdits };
-  template: ReturnType<typeof useTemplates>["data"] extends (infer T)[] | undefined ? T | undefined : never;
-  watermark: string;
+/* ------------------------------------------------------------------ preview + word timeline */
+function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord }: {
+  data: Payload; draft: Draft; template?: Template; cuts: [number, number][]; player: React.RefObject<PlayerHandle | null>;
+  cutMode: boolean; onToggleWord: (w: Word) => void;
 }) {
-  const { project, clip } = data;
-  const player = useRef<PlayerHandle>(null);
+  const { project, clip, preview } = data;
+  const { usage } = useAuth();
   const box = useRef<HTMLDivElement>(null);
+  const strip = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
-  const { t, playing, toggle, seekRel } = useClipClock(player, draft.start, draft.end);
-  const aspect = ASPECT_RATIO[draft.edits.aspect ?? "9:16"];
-  const rel = useMemo(
-    () => clipWords(data, draft.start, draft.end, draft.edits.captions).map((w) => [w[0] - draft.start, w[1] - draft.start, w[2]] as Word),
-    [data, draft.start, draft.end, draft.edits.captions],
-  );
+  const off = preview?.start ?? 0;
+  const ytMode = !preview;
+  const pStart = ytMode ? draft.start : draft.start - off;
+  const pEnd = ytMode ? draft.end : draft.end - off;
+  const skip = useMemo(() => cuts.map(([a, b]) => [a - (ytMode ? 0 : off), b - (ytMode ? 0 : off)] as [number, number]), [cuts, off, ytMode]);
+  const { t, playing, toggle, seekRel } = useClipClock(player, pStart, pEnd, skip);
+  const abs = draft.start + t;
+  const aspect = ASPECT[draft.edits.aspect ?? "9:16"];
+  const words = useMemo(() => {
+    const src = draft.edits.captions?.length ? draft.edits.captions : data.words;
+    return src.filter((w) => w[1] > draft.start && w[0] < draft.end);
+  }, [data.words, draft]);
+  const shown = useMemo(() => words.filter((w) => !cuts.some(([a, b]) => w[0] >= a - 0.01 && w[1] <= b + 0.01)).map((w) => [w[0] - draft.start, w[1] - draft.start, w[2]] as Word), [words, cuts, draft.start]);
+  const style = (draft.edits.style ?? {}) as Partial<Template>;
+  const tpl = template ? { ...template, ...style } : undefined;
   useEffect(() => {
     if (!box.current) return;
     const ro = new ResizeObserver(([e]) => setSize({ w: e.contentRect.width, h: e.contentRect.height }));
     ro.observe(box.current);
     return () => ro.disconnect();
-  }, []);
+  }, [ytMode]);
   useEffect(() => {
-    player.current?.seek(draft.start);
-  }, [draft.start]);
-  const hook = draft.edits.hook_text ?? clip.hook;
-  const dur = draft.end - draft.start;
-
-  const controls = (
-    <div className="flex w-full max-w-md items-center gap-3">
-      <PlayButton playing={playing} onClick={toggle} />
-      <input type="range" min={0} max={dur} step={0.05} value={Math.min(t, dur)} onChange={(e) => seekRel(+e.target.value)} className="flex-1" aria-label="Seek" />
-      <span className="w-20 text-right text-xs tabular-nums text-ink-2">{fmtTime(t)} / {fmtTime(dur)}</span>
-    </div>
-  );
-
-  if (project.source_type === "youtube") {
-    // YouTube's player is shown unmodified; the caption preview renders beside it, not on top of it.
-    return (
-      <div className="flex w-full max-w-2xl flex-col items-center gap-3">
-        <div className="aspect-video w-full overflow-hidden rounded-2xl bg-black">
-          <YouTubePlayer ref={player} videoId={project.video_id} start={draft.start} className="h-full w-full" />
-        </div>
-        <div ref={box} className="relative h-28 w-full overflow-hidden rounded-2xl border border-line bg-gradient-to-b from-zinc-800 to-zinc-950">
-          <CaptionOverlay words={rel} t={t} template={template ? { ...template, pos: 0.78 } : undefined} height={size.h * 2.2} width={size.w}
-            hook={hook} showHook={false} />
-          <span className="absolute left-3 top-2 text-[10px] font-semibold uppercase tracking-wide text-ink-3">Caption preview</span>
-        </div>
-        {controls}
-        <p className="text-center text-xs text-ink-3">The vertical {draft.edits.aspect ?? "9:16"} crop with burned-in captions is created when you export.</p>
-      </div>
-    );
-  }
-
+    player.current?.seek(pStart);
+  }, [pStart, player]);
+  const active = words.findIndex((w) => abs >= w[0] && abs < w[1]);
+  useEffect(() => {
+    const el = strip.current?.querySelector<HTMLElement>(`[data-i="${active}"]`);
+    if (el && playing) el.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+  }, [active, playing]);
   const fit = draft.edits.layout === "fit";
+  const split = draft.edits.layout === "split";
+  const hook = draft.edits.hook_text ?? clip.hook;
+
   return (
     <div className="flex w-full flex-col items-center gap-3">
-      <div
-        ref={box}
-        className="relative w-full overflow-hidden rounded-2xl bg-black"
-        style={{ aspectRatio: aspect, maxWidth: aspect < 1 ? "min(100%, 380px, calc(62dvh * 0.5625))" : "min(100%, 640px)" }}
-        onClick={toggle}
-      >
-        {fit && project.thumbnail_url && (
-          <img src={project.thumbnail_url} alt="" className="absolute inset-0 h-full w-full scale-110 object-cover opacity-50 blur-xl" />
-        )}
-        <VideoPlayer
-          ref={player}
-          src={`${project.source_media_url}#t=${draft.start}`}
-          className={clsx("absolute inset-0 h-full w-full", fit ? "object-contain" : "object-cover")}
-        />
-        <CaptionOverlay words={rel} t={t} template={template} height={size.h} width={size.w} hook={hook}
-          showHook={draft.edits.show_hook ?? true} watermark={watermark} />
+      {ytMode ? (
+        <div className="w-full max-w-2xl">
+          <div className="aspect-video w-full overflow-hidden rounded-3xl bg-black shadow-xl">
+            <YouTubePlayer ref={player} videoId={project.video_id} start={draft.start} className="h-full w-full" />
+          </div>
+          <div ref={box} className="relative mt-2 h-24 overflow-hidden rounded-2xl bg-gradient-to-b from-zinc-800 to-zinc-950">
+            <CaptionOverlay words={shown} t={t} template={tpl ? { ...tpl, pos: 0.8 } : undefined} height={size.h * 2.2} width={size.w} />
+            <span className="absolute left-3 top-2 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-white/50">
+              {clip.preview_status === "failed" ? "Caption preview" : <><CircleNotch className="h-3 w-3 animate-spin" /> Preparing 9:16 preview…</>}
+            </span>
+          </div>
+        </div>
+      ) : (
+        <div ref={box} onClick={toggle} className="relative w-full overflow-hidden rounded-3xl bg-black shadow-2xl"
+          style={{ aspectRatio: aspect, maxWidth: aspect < 1 ? "min(100%, 340px, calc(50dvh * 0.5625))" : "min(100%, 640px)" }}>
+          {fit && <VideoBg src={preview!.url} />}
+          {split ? (
+            <div className="absolute inset-0 grid grid-rows-2">
+              <div className="overflow-hidden"><VideoPlayer ref={player} src={`${preview!.url}#t=${pStart}`} className="h-full w-full object-cover" style={{ objectPosition: "25% 50%" }} /></div>
+              <div className="overflow-hidden"><MirrorVideo player={player} src={preview!.url} pos="75% 50%" /></div>
+            </div>
+          ) : (
+            <VideoPlayer ref={player} src={`${preview!.url}#t=${pStart}`} className={clsx("absolute inset-0 h-full w-full", fit ? "object-contain" : "object-cover")} />
+          )}
+          <CaptionOverlay words={shown} t={t} template={tpl} height={size.h} width={size.w} hook={hook} showHook={draft.edits.show_hook ?? true}
+            watermark={usage?.plan.watermark ? "Made with ClipKaro" : ""} />
+          {draft.edits.progress_bar?.on && <div className="absolute bottom-0 left-0 h-1.5" style={{ width: `${(t / Math.max(pEnd - pStart, 0.1)) * 100}%`, background: draft.edits.progress_bar.color }} />}
+        </div>
+      )}
+      <div className="flex w-full max-w-md items-center gap-3">
+        <PlayButton playing={playing} onClick={toggle} />
+        <input type="range" min={0} max={draft.end - draft.start} step={0.05} value={Math.min(t, draft.end - draft.start)} onChange={(e) => seekRel(+e.target.value)} className="flex-1" aria-label="Seek" />
+        <span className="tabular w-20 text-right text-xs text-ink-2">{fmtTime(t)} / {fmtTime(draft.end - draft.start)}</span>
       </div>
-      {controls}
+      <div ref={strip} className={clsx("no-scrollbar flex w-full max-w-2xl gap-1 overflow-x-auto rounded-2xl p-1.5", cutMode ? "bg-red-500/8 ring-1 ring-red-500/30" : "bg-surface-2")}>
+        {words.map((w, i) => {
+          const cut = cuts.some(([a, b]) => w[0] >= a - 0.01 && w[1] <= b + 0.01);
+          const filler = data.fillers.some((f) => Math.abs(f[0] - w[0]) < 0.01);
+          return (
+            <button key={i} data-i={i}
+              onClick={() => (cutMode ? onToggleWord(w) : seekRel(w[0] - draft.start))}
+              className={clsx("shrink-0 rounded-lg px-1.5 py-1 text-xs transition",
+                i === active ? "grad-brand text-white" : cut ? "text-red-400 line-through opacity-60" : filler ? "bg-amber-400/15 text-amber-600 dark:text-amber-300" : "text-ink-2 hover:bg-surface-3")}>
+              {w[2]}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
 
-/* ------------------------------------------------------------------ captions */
-function CaptionsPanel({
-  data, draft, templates, onTemplate, onCaptions,
-}: {
-  data: ClipData;
-  draft: { start: number; end: number; edits: ClipEdits };
-  templates: NonNullable<ReturnType<typeof useTemplates>["data"]>;
-  onTemplate: (id: string) => void;
-  onCaptions: (c: Word[] | null) => void;
-}) {
-  const words = clipWords(data, draft.start, draft.end, draft.edits.captions);
-  const pages = pageWords(words, 6);
-  const edit = (pi: number, text: string) => {
-    const page = pages[pi];
-    const toks = text.split(/\s+/).filter(Boolean);
-    const a = page[0][0];
-    const b = page[page.length - 1][1];
-    const step = (b - a) / Math.max(toks.length, 1);
-    const replaced: Word[] = toks.map((tok, i) => [+(a + i * step).toFixed(3), +(a + (i + 1) * step).toFixed(3), tok]);
-    const all = (draft.edits.captions && draft.edits.captions.length ? draft.edits.captions : data.words).filter(
-      (w) => !(w[0] >= a - 0.001 && w[1] <= b + 0.001),
-    );
-    onCaptions([...all, ...replaced].sort((x, y) => x[0] - y[0]));
-  };
+function VideoBg({ src }: { src: string }) {
+  return <video src={src} muted playsInline className="absolute inset-0 h-full w-full scale-110 object-cover opacity-50 blur-xl" />;
+}
+
+/** Second panel for split layout, kept in sync with the main player. */
+function MirrorVideo({ player, src, pos }: { player: React.RefObject<PlayerHandle | null>; src: string; pos: string }) {
+  const v = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => {
+      const h = player.current;
+      if (h && v.current) {
+        if (Math.abs(v.current.currentTime - h.time()) > 0.25) v.current.currentTime = h.time();
+        if (h.playing() && v.current.paused) v.current.play().catch(() => undefined);
+        if (!h.playing() && !v.current.paused) v.current.pause();
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [player]);
+  return <video ref={v} src={src} muted playsInline className="h-full w-full object-cover" style={{ objectPosition: pos }} />;
+}
+
+/* ------------------------------------------------------------------ tool panels */
+function Section({ title, children, right }: { title: string; children: React.ReactNode; right?: React.ReactNode }) {
   return (
-    <div className="space-y-6">
-      <Section title="Caption style">
-        <div className="grid grid-cols-3 gap-2">
-          {templates.map((t) => (
-            <TemplateSample key={t.id} template={t} selected={(draft.edits.template ?? "karaoke") === t.id} onClick={() => onTemplate(t.id)} />
-          ))}
+    <section className="space-y-2">
+      <div className="flex items-center justify-between"><h3 className="text-xs font-semibold uppercase tracking-wide text-ink-3">{title}</h3>{right}</div>
+      {children}
+    </section>
+  );
+}
+
+function ToolPanel({ tool, data, draft, cuts, update, edit, templates, cutMode, setCutMode, onPayload }: {
+  tool: Tool; data: Payload; draft: Draft; cuts: [number, number][]; update: (p: Partial<Draft>) => void; edit: (p: Partial<ClipEdits>) => void;
+  templates: Template[]; cutMode: boolean; setCutMode: (v: boolean) => void; onPayload: (p: Payload) => void;
+}) {
+  const toast = useToast();
+  const { clip } = data;
+  const [busy, setBusy] = useState<string | null>(null);
+  const [coverOpen, setCoverOpen] = useState(false);
+  const [schedOpen, setSchedOpen] = useState(false);
+  const [hooks, setHooks] = useState<string[]>([]);
+  const [lang, setLang] = useState("hi");
+  const qc = useQueryClient();
+  const style = (draft.edits.style ?? {}) as Partial<Template>;
+  const setStyle = (p: Partial<Template>) => edit({ style: { ...style, ...p } });
+  const run = async <T,>(key: string, fn: () => Promise<T>) => {
+    setBusy(key);
+    try {
+      return await fn();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (tool === "captions") {
+    const words = (draft.edits.captions?.length ? draft.edits.captions : data.words).filter((w) => w[1] > draft.start && w[0] < draft.end);
+    const pages = pageWords(words, 6);
+    const editPage = (pi: number, text: string) => {
+      const page = pages[pi];
+      const toks = text.split(/\s+/).filter(Boolean);
+      const a = page[0][0];
+      const b = page[page.length - 1][1];
+      const step = (b - a) / Math.max(toks.length, 1);
+      const repl: Word[] = toks.map((tk, i) => [+(a + i * step).toFixed(3), +(a + (i + 1) * step).toFixed(3), tk]);
+      const all = (draft.edits.captions?.length ? draft.edits.captions : data.words).filter((w) => !(w[0] >= a - 0.001 && w[1] <= b + 0.001));
+      edit({ captions: [...all, ...repl].sort((x, y) => x[0] - y[0]) });
+    };
+    return (
+      <div className="space-y-5">
+        <Section title="Style">
+          <div className="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1 pb-1 lg:grid lg:grid-cols-3 lg:overflow-visible">
+            {templates.map((tp) => <div key={tp.id} className="w-28 shrink-0 lg:w-auto"><TemplateSample template={tp} selected={(draft.edits.template ?? "karaoke") === tp.id} onClick={() => edit({ template: tp.id, style: null })} /></div>)}
+          </div>
+        </Section>
+        <Section title="Highlight color">
+          <div className="flex gap-2">{SWATCHES.map((c) => <button key={c} aria-label={c} onClick={() => setStyle({ highlight: c })} className={clsx("h-8 w-8 rounded-full border-2", style.highlight === c ? "scale-110 border-brand" : "border-line")} style={{ background: c }} />)}</div>
+        </Section>
+        <div className="grid grid-cols-2 gap-4">
+          <label className="text-xs text-ink-3">Size<input type="range" min={0.035} max={0.09} step={0.002} value={style.size ?? templates.find((x) => x.id === draft.edits.template)?.size ?? 0.058} onChange={(e) => setStyle({ size: +e.target.value })} className="w-full" /></label>
+          <label className="text-xs text-ink-3">Position<input type="range" min={0.35} max={0.88} step={0.01} value={style.pos ?? templates.find((x) => x.id === draft.edits.template)?.pos ?? 0.7} onChange={(e) => setStyle({ pos: +e.target.value })} className="w-full" /></label>
         </div>
-      </Section>
-      <Section
-        title="Edit caption text"
-        right={
-          draft.edits.captions ? (
-            <button onClick={() => onCaptions(null)} className="flex items-center gap-1 text-xs text-ink-2 hover:text-ink">
-              <RotateCcw className="h-3.5 w-3.5" /> Reset
-            </button>
-          ) : null
-        }
-      >
-        {pages.length === 0 ? (
-          <p className="text-sm text-ink-3">No speech detected in this clip.</p>
-        ) : (
+        <Section title="Words per line">
+          <Segmented value={String(style.words ?? "")} onChange={(v) => setStyle({ words: v ? +v : undefined })} options={[{ value: "", label: "Auto" }, { value: "1", label: "1" }, { value: "2", label: "2" }, { value: "3", label: "3" }, { value: "5", label: "5" }]} />
+        </Section>
+        {data.ai && (
+          <Section title="Translate captions">
+            <div className="flex gap-2">
+              <Select value={lang} onChange={(e) => setLang(e.target.value)}>
+                {[...LANGS.filter(([v]) => v !== "auto"), ["hinglish", "Hinglish (Roman)"] as [string, string]].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </Select>
+              <Button variant="secondary" loading={busy === "tr"} onClick={() => run("tr", async () => onPayload(await api<Payload>(`/api/clips/${clip.id}/translate`, { method: "POST", json: { lang } })))}>
+                <Translate className="h-4 w-4" /> Go
+              </Button>
+            </div>
+          </Section>
+        )}
+        <Section title="Edit text" right={draft.edits.captions ? <button onClick={() => edit({ captions: null, caption_lang: undefined })} className="text-xs text-ink-2">Reset</button> : null}>
           <div className="space-y-1.5">
-            {pages.map((p, i) => (
-              <CaptionRow key={`${p[0][0]}-${i}`} time={p[0][0] - draft.start} text={p.map((w) => w[2]).join(" ")} onCommit={(t) => edit(i, t)} />
+            {pages.map((p, i) => <CaptionRow key={`${p[0][0]}-${i}`} time={p[0][0] - draft.start} text={p.map((w) => w[2]).join(" ")} onCommit={(tx) => editPage(i, tx)} />)}
+          </div>
+        </Section>
+      </div>
+    );
+  }
+  if (tool === "cut") {
+    const removed = cuts.reduce((s, [a, b]) => s + (b - a), 0);
+    return (
+      <div className="space-y-4">
+        <div className="depth grid grid-cols-2 gap-3 rounded-2xl p-3 text-center">
+          <div><div className="tabular text-2xl font-extrabold">{data.strong_fillers.length}</div><div className="text-xs text-ink-3">filler words</div></div>
+          <div><div className="tabular text-2xl font-extrabold text-brand">{removed.toFixed(1)}s</div><div className="text-xs text-ink-3">removed</div></div>
+        </div>
+        <Switch checked={!!draft.edits.remove_fillers} onChange={(v) => edit({ remove_fillers: v })} label="Remove filler words" hint='"um", "uh", "hmm"…' />
+        {draft.edits.remove_fillers && <Switch checked={!!draft.edits.aggressive_fillers} onChange={(v) => edit({ aggressive_fillers: v })} label="Also verbal habits" hint='"basically", "actually", "matlab", "you know"…' />}
+        <Switch checked={!!draft.edits.remove_silences} onChange={(v) => edit({ remove_silences: v })} label="Tighten pauses" hint="Cuts silences for a faster pace" />
+        {draft.edits.remove_silences && (
+          <Segmented value={String(draft.edits.silence_gap ?? 0.7)} onChange={(v) => edit({ silence_gap: +v })} options={[{ value: "0.4", label: "Aggressive" }, { value: "0.7", label: "Normal" }, { value: "1", label: "Gentle" }]} />
+        )}
+        <div className={clsx("rounded-2xl border p-3 text-sm", cutMode ? "border-red-500/40 bg-red-500/8" : "border-line")}>
+          <Switch checked={cutMode} onChange={setCutMode} label="Cut words by tapping" hint="Tap words in the timeline under the video to remove them" />
+          {(draft.edits.cuts?.length ?? 0) > 0 && <button onClick={() => edit({ cuts: [] })} className="mt-2 text-xs text-ink-2 underline">Restore {draft.edits.cuts!.length} manual cuts</button>}
+        </div>
+      </div>
+    );
+  }
+  if (tool === "trim") return <TrimPanel data={data} draft={draft} onChange={(s, e) => update({ start: s, end: e })} />;
+  if (tool === "layout") {
+    return (
+      <div className="space-y-5">
+        <Section title="Aspect ratio">
+          <Segmented value={draft.edits.aspect ?? "9:16"} onChange={(v) => edit({ aspect: v })} options={[{ value: "9:16", label: "9:16" }, { value: "1:1", label: "1:1" }, { value: "4:5", label: "4:5" }, { value: "16:9", label: "16:9" }]} />
+        </Section>
+        <Section title="Framing">
+          <div className="grid grid-cols-2 gap-2">
+            {([["auto", "Auto-track", "Follows the speaker"], ["center", "Center", "Fixed crop"], ["fit", "Fit + blur", "Whole frame"], ["split", "Split screen", "2 speakers stacked"]] as const).map(([v, l, dsc]) => (
+              <button key={v} onClick={() => edit({ layout: v })} className={clsx("depth rounded-2xl p-3 text-left transition", (draft.edits.layout ?? "auto") === v && "ring-grad")}>
+                <div className="text-sm font-semibold">{l}</div><div className="text-[11px] text-ink-3">{dsc}</div>
+              </button>
             ))}
           </div>
+          <p className="text-xs text-ink-3">Face tracking is applied during export.</p>
+        </Section>
+      </div>
+    );
+  }
+  if (tool === "hook") {
+    return (
+      <div className="space-y-4">
+        <Switch checked={draft.edits.show_hook ?? true} onChange={(v) => edit({ show_hook: v })} label="Show hook title" hint="Big text in the first 3 seconds stops the scroll" />
+        <Textarea rows={2} maxLength={80} value={draft.edits.hook_text ?? clip.hook} onChange={(e) => edit({ hook_text: e.target.value })} placeholder="e.g. Nobody tells you this about money" />
+        {data.ai && (
+          <Button variant="secondary" size="sm" loading={busy === "hooks"} onClick={() => run("hooks", async () => setHooks((await api<{ hooks: string[] }>(`/api/clips/${clip.id}/hooks`, { method: "POST" })).hooks))}>
+            <MagicWand weight="fill" className="h-4 w-4 text-brand" /> Suggest hooks
+          </Button>
         )}
-      </Section>
+        <div className="flex flex-wrap gap-1.5">{hooks.map((h) => <Chip key={h} active={draft.edits.hook_text === h} onClick={() => edit({ hook_text: h, show_hook: true })}>{h}</Chip>)}</div>
+      </div>
+    );
+  }
+  if (tool === "cover") {
+    return (
+      <div className="space-y-3">
+        {clip.cover?.url ? (
+          <div className="flex gap-3">
+            <img src={clip.cover.url} alt="" className="aspect-[9/16] w-24 rounded-xl object-cover shadow-lg" />
+            {clip.cover.url_wide && <img src={clip.cover.url_wide} alt="" className="aspect-video w-40 self-start rounded-xl object-cover shadow-lg" />}
+          </div>
+        ) : <p className="text-sm text-ink-2">Make a scroll-stopping cover for Reels and a YouTube thumbnail — AI picks your best frames.</p>}
+        <Button onClick={() => setCoverOpen(true)}><ImageIcon className="h-4 w-4" /> {clip.cover?.url ? "Edit cover" : "Create cover"}</Button>
+        <CoverMaker clip={clip} open={coverOpen} onClose={() => setCoverOpen(false)} ai={data.ai} onSaved={() => qc.invalidateQueries({ queryKey: ["clip", clip.id] })} />
+      </div>
+    );
+  }
+  if (tool === "brand") return <BrandPanel data={data} draft={draft} edit={edit} />;
+  return (
+    <div className="space-y-5">
+      <PostPanel data={data} draft={draft} update={update} onSchedule={() => setSchedOpen(true)} />
+      <ScheduleSheet clip={{ ...clip, caption_text: draft.caption_text }} open={schedOpen} onClose={() => setSchedOpen(false)} />
     </div>
+  );
+}
+
+function BrandPanel({ data, draft, edit }: { data: Payload; draft: Draft; edit: (p: Partial<ClipEdits>) => void }) {
+  const { data: kits } = useKits();
+  const kit = kits?.find((k) => k.id === data.project.brand_kit_id);
+  const pb = draft.edits.progress_bar ?? { on: !!kit?.progress_bar?.on, color: kit?.progress_bar?.color ?? "#FFFFFF" };
+  return (
+    <div className="space-y-4">
+      {kit ? (
+        <div className="depth flex items-center gap-3 rounded-2xl p-3">
+          {kit.logo.url ? <img src={kit.logo.url} alt="" className="h-10 w-10 rounded-lg bg-surface-2 object-contain" /> : <Palette className="h-8 w-8 text-brand" weight="duotone" />}
+          <div className="flex-1"><div className="text-sm font-semibold">{kit.name}</div><div className="text-xs text-ink-3">Logo, colors, font{kit.cta.text ? ", CTA" : ""}{kit.intro_url ? ", intro" : ""}{kit.outro_url ? ", outro" : ""}</div></div>
+          <Switch checked={draft.edits.brand !== false} onChange={(v) => edit({ brand: v })} />
+        </div>
+      ) : (
+        <p className="text-sm text-ink-2">No brand kit on this project. <Link to="/brand" className="font-semibold text-brand">Create a brand kit</Link> to add your logo, colors, intro/outro and CTA to every clip.</p>
+      )}
+      <Switch checked={pb.on} onChange={(v) => edit({ progress_bar: { ...pb, on: v } })} label="Progress bar" hint="Keeps viewers watching till the end" />
+      {pb.on && <div className="flex gap-2">{SWATCHES.map((c) => <button key={c} aria-label={c} onClick={() => edit({ progress_bar: { on: true, color: c } })} className={clsx("h-8 w-8 rounded-full border-2", pb.color === c ? "scale-110 border-brand" : "border-line")} style={{ background: c }} />)}</div>}
+    </div>
+  );
+}
+
+function PostPanel({ data, draft, update, onSchedule }: { data: Payload; draft: Draft; update: (p: Partial<Draft>) => void; onSchedule: () => void }) {
+  const { clip, project } = data;
+  const { workspace } = useAuth();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [comment, setComment] = useState("");
+  const setStatus = useMutation({
+    mutationFn: (status: string) => api(`/api/clips/${clip.id}`, { method: "PATCH", json: { status } }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["clip", clip.id] }),
+  });
+  const addComment = useMutation({
+    mutationFn: () => api(`/api/clips/${clip.id}/comments`, { method: "POST", json: { text: comment } }),
+    onSuccess: () => { setComment(""); qc.invalidateQueries({ queryKey: ["clip", clip.id] }); },
+  });
+  return (
+    <>
+      <Section title="Caption">
+        <Textarea rows={4} value={draft.caption_text} onChange={(e) => update({ caption_text: e.target.value })} />
+        <div className="flex flex-wrap gap-1.5">{clip.hashtags.map((h) => <span key={h} className="rounded-full bg-brand/10 px-2.5 py-1 text-xs font-medium text-brand">{h}</span>)}</div>
+        <div className="flex flex-wrap gap-2">
+          <CopyCaption clip={{ ...clip, caption_text: draft.caption_text }} />
+          <Button variant="secondary" onClick={onSchedule}><CalendarPlus className="h-4 w-4" /> Schedule</Button>
+          <Button variant="ghost" onClick={() => downloadAuthed(`/api/clips/${clip.id}/captions.srt`, `${slug(clip.title)}.srt`).catch((e) => toast(e.message, "error"))}><FileArrowDown className="h-4 w-4" /> SRT</Button>
+        </div>
+      </Section>
+      {clip.reason && <Section title="Why this clip"><p className="text-sm text-ink-2">{clip.reason}</p></Section>}
+      {isTeam(workspace) && (
+        <>
+          <Section title="Status">
+            <div className="flex flex-wrap gap-1.5">
+              {Object.entries(STATUS_LABEL).map(([k, v]) => <Chip key={k} active={clip.status === k} onClick={() => setStatus.mutate(k)}>{v.label}</Chip>)}
+            </div>
+            {project.client_id && clip.status === "draft" && <p className="text-xs text-ink-3">Set “In review” to share it in the client's review portal.</p>}
+          </Section>
+          <Section title={`Comments (${data.comments.length})`}>
+            <div className="space-y-2">
+              {data.comments.map((c) => (
+                <div key={c.id} className={clsx("rounded-2xl p-3 text-sm", c.is_client ? "bg-amber-400/10" : "bg-surface-2")}>
+                  <div className="mb-0.5 flex items-center gap-2 text-xs text-ink-3"><b className="text-ink">{c.author}</b>{c.is_client && <Badge tone="warn">Client</Badge>}{c.t !== null && <span>@ {fmtPrecise(c.t)}</span>}<span className="ml-auto">{timeAgo(c.created_at)}</span></div>
+                  {c.text}
+                </div>
+              ))}
+              <div className="flex gap-2">
+                <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Add a comment… (use @ to notify the team)" className="h-10 flex-1 rounded-xl border border-line bg-surface-2 px-3 text-sm outline-none focus:border-brand" />
+                <Button size="sm" className="h-10" disabled={!comment.trim()} loading={addComment.isPending} onClick={() => addComment.mutate()}>Send</Button>
+              </div>
+            </div>
+          </Section>
+        </>
+      )}
+    </>
   );
 }
 
@@ -409,23 +600,14 @@ function CaptionRow({ time, text, onCommit }: { time: number; text: string; onCo
   }, [text]);
   return (
     <div className="flex items-center gap-2">
-      <span className="w-12 shrink-0 text-right text-[11px] tabular-nums text-ink-3">{fmtTime(time)}</span>
-      <div className="relative flex-1">
-        <Type className="absolute left-2.5 top-2.5 h-4 w-4 text-ink-3" />
-        <input
-          value={v}
-          onChange={(e) => setV(e.target.value)}
-          onBlur={() => v.trim() && v !== text && onCommit(v)}
-          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-          className="h-9 w-full rounded-lg border border-line bg-surface-2 pl-8 pr-2 text-sm outline-none focus:border-brand"
-        />
-      </div>
+      <span className="tabular w-10 shrink-0 text-right text-[11px] text-ink-3">{fmtTime(time)}</span>
+      <input value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v.trim() && v !== text && onCommit(v)} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        className="h-9 w-full rounded-lg border border-line bg-surface-2 px-2.5 text-sm outline-none focus:border-brand" />
     </div>
   );
 }
 
-/* ------------------------------------------------------------------ trim */
-function TrimPanel({ data, draft, onChange }: { data: ClipData; draft: { start: number; end: number }; onChange: (s: number, e: number) => void }) {
+function TrimPanel({ data, draft, onChange }: { data: Payload; draft: { start: number; end: number }; onChange: (s: number, e: number) => void }) {
   const [w0, w1] = data.window;
   const [initial] = useState(() => [data.clip.start, data.clip.end] as const);
   const span = Math.max(w1 - w0, 1);
@@ -435,8 +617,6 @@ function TrimPanel({ data, draft, onChange }: { data: ClipData; draft: { start: 
     e = Math.min(w1, Math.max(e, s + 1));
     onChange(+s.toFixed(2), +e.toFixed(2));
   };
-  const nudge = (which: "s" | "e", d: number) => (which === "s" ? set(draft.start + d, draft.end) : set(draft.start, draft.end + d));
-  // snap helpers: nearest word boundary
   const snapTo = (x: number, edge: 0 | 1) => {
     let best = x;
     let dist = 0.6;
@@ -450,30 +630,26 @@ function TrimPanel({ data, draft, onChange }: { data: ClipData; draft: { start: 
     return best;
   };
   return (
-    <div className="space-y-6">
-      <div className="text-center text-2xl font-bold tabular-nums">{(draft.end - draft.start).toFixed(1)}s</div>
-      <div className="relative h-14 rounded-xl border border-line bg-surface-2">
-        <div className="absolute inset-y-0 rounded-lg border-2 border-brand bg-brand/20" style={{ left: `${pct(draft.start)}%`, width: `${pct(draft.end) - pct(draft.start)}%` }} />
-        <input type="range" min={w0} max={w1} step={0.1} value={draft.start} aria-label="Clip start"
-          onChange={(e) => set(snapTo(+e.target.value, 0), draft.end)} className="absolute inset-x-0 top-1 w-full" />
-        <input type="range" min={w0} max={w1} step={0.1} value={draft.end} aria-label="Clip end"
-          onChange={(e) => set(draft.start, snapTo(+e.target.value, 1))} className="absolute inset-x-0 bottom-1 w-full" />
+    <div className="space-y-4">
+      <div className="tabular text-center text-3xl font-extrabold">{(draft.end - draft.start).toFixed(1)}s</div>
+      <div className="relative h-14 rounded-2xl border border-line bg-surface-2">
+        <div className="absolute inset-y-1 rounded-xl border-2 border-brand bg-brand/15 transition-all" style={{ left: `${pct(draft.start)}%`, width: `${pct(draft.end) - pct(draft.start)}%` }} />
+        <input type="range" min={w0} max={w1} step={0.1} value={draft.start} aria-label="Clip start" onChange={(e) => set(snapTo(+e.target.value, 0), draft.end)} className="absolute inset-x-0 top-1 w-full" />
+        <input type="range" min={w0} max={w1} step={0.1} value={draft.end} aria-label="Clip end" onChange={(e) => set(draft.start, snapTo(+e.target.value, 1))} className="absolute inset-x-0 bottom-1 w-full" />
       </div>
       <div className="grid grid-cols-2 gap-3">
         {(["s", "e"] as const).map((k) => (
-          <div key={k} className="rounded-xl border border-line bg-surface-2 p-3">
+          <div key={k} className="depth rounded-2xl p-3">
             <div className="text-xs text-ink-3">{k === "s" ? "Start" : "End"}</div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">{fmtPrecise(k === "s" ? draft.start : draft.end)}</div>
+            <div className="tabular mt-1 text-lg font-semibold">{fmtPrecise(k === "s" ? draft.start : draft.end)}</div>
             <div className="mt-2 flex gap-1.5">
-              <Button size="sm" variant="secondary" className="flex-1" onClick={() => nudge(k, -0.5)} aria-label="Earlier"><Minus className="h-4 w-4" /> 0.5s</Button>
-              <Button size="sm" variant="secondary" className="flex-1" onClick={() => nudge(k, 0.5)} aria-label="Later"><Plus className="h-4 w-4" /> 0.5s</Button>
+              <Button size="xs" variant="secondary" className="flex-1" aria-label="Earlier" onClick={() => (k === "s" ? set(draft.start - 0.5, draft.end) : set(draft.start, draft.end - 0.5))}><Minus className="h-3.5 w-3.5" /></Button>
+              <Button size="xs" variant="secondary" className="flex-1" aria-label="Later" onClick={() => (k === "s" ? set(draft.start + 0.5, draft.end) : set(draft.start, draft.end + 0.5))}><Plus className="h-3.5 w-3.5" /></Button>
             </div>
           </div>
         ))}
       </div>
-      <Button variant="ghost" size="sm" onClick={() => onChange(initial[0], initial[1])}>
-        <RotateCcw className="h-4 w-4" /> Undo trim changes
-      </Button>
+      <Button variant="ghost" size="sm" onClick={() => onChange(initial[0], initial[1])}>Undo trim changes</Button>
     </div>
   );
 }
