@@ -7,6 +7,7 @@ import { openUpgrade } from "../lib/hooks";
 import type { Clip } from "../lib/types";
 import { BrandIcon, platformName } from "./BrandIcon";
 import { Button, Confetti, Progress, Sheet, useToast } from "./ui";
+import { copyText } from "../lib/clipboard";
 
 export function downloadUrl(c: { video_url: string; title: string }): string {
   if (!c.video_url) return "";
@@ -40,7 +41,7 @@ export function ShareButton({ clip, compact, size = "sm" }: { clip: Pick<Clip, "
   const share = async (platform: string) => {
     const text = postText(clip);
     try {
-      await navigator.clipboard?.writeText(text);
+      await copyText(text);
     } catch {
       /* ignore */
     }
@@ -97,7 +98,7 @@ export function ShareButton({ clip, compact, size = "sm" }: { clip: Pick<Clip, "
 export function CopyCaption({ clip }: { clip: Pick<Clip, "caption_text" | "title" | "hashtags"> }) {
   const toast = useToast();
   return (
-    <Button variant="secondary" onClick={() => navigator.clipboard?.writeText(postText(clip)).then(() => toast("Caption + hashtags copied", "ok"))}>
+    <Button variant="secondary" onClick={() => copyText(postText(clip)).then(() => toast("Caption + hashtags copied", "ok"))}>
       <Copy className="h-4 w-4" /> Copy caption
     </Button>
   );

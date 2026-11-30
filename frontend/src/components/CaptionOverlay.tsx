@@ -128,7 +128,7 @@ export function TemplateSample({ template, selected, onClick }: { template: Temp
     <button
       type="button"
       onClick={onClick}
-      className={`relative h-20 overflow-hidden rounded-xl border bg-gradient-to-br from-zinc-700 to-zinc-900 transition ${
+      className={`relative h-20 w-full overflow-hidden rounded-xl border bg-gradient-to-br from-zinc-700 to-zinc-900 transition ${
         selected ? "border-brand ring-2 ring-brand/50" : "border-line hover:border-ink-3"
       }`}
       aria-pressed={selected}

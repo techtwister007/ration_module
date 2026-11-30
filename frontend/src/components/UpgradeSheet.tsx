@@ -120,7 +120,7 @@ export function PlanCards({ onDone, compact }: { onDone?: () => void; compact?: 
   return (
     <div className="space-y-4">
       <Confetti show={party} />
-      <div className={clsx("stagger grid gap-3", compact ? "md:grid-cols-2 xl:grid-cols-4" : "md:grid-cols-2 xl:grid-cols-4")}>
+      <div className={clsx("stagger grid gap-3", plans.length === 3 ? "md:grid-cols-3" : compact ? "md:grid-cols-2" : "md:grid-cols-2 xl:grid-cols-4")}>
         {plans.map((p) => {
           const current = usage?.plan.id === p.id;
           const featured = team ? p.id === "agency" : p.id === "pro";

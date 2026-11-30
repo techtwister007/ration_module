@@ -66,6 +66,7 @@ export default function ClipEditor() {
   const [saving, setSaving] = useState<"idle" | "saving" | "saved">("idle");
   const [view, setView] = useState<"edit" | "final">("edit");
   const [cutMode, setCutMode] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(!!params.get("tab"));
   const dirty = useRef(false);
   const t0 = useRef(0);
   const player = useRef<PlayerHandle>(null);
@@ -171,8 +172,8 @@ export default function ClipEditor() {
         </div>
       </header>
 
-      <div className="grid flex-1 gap-4 px-4 pt-3 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-8 lg:px-0">
-        <div className="flex flex-col items-center gap-3">
+      <div className="grid flex-1 grid-cols-1 gap-4 px-4 pt-3 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-8 lg:px-0">
+        <div className="flex min-w-0 flex-col items-center gap-3">
           {finalReady && (
             <Segmented value={view} onChange={setView} className="w-64" options={[{ value: "final", label: "Final export" }, { value: "edit", label: "Edit preview" }]} />
           )}
@@ -194,7 +195,7 @@ export default function ClipEditor() {
             {clip.export_status === "outdated" && <p className="mt-2 text-center text-xs text-amber-600 dark:text-amber-300">You changed this clip since the last export.</p>}
             {clip.export_expires_at && clip.export_status === "done" && <p className="mt-2 text-center text-[11px] text-ink-3">Download link kept until {new Date(clip.export_expires_at).toLocaleDateString()}</p>}
           </div>
-          {!desktop && <div className="h-[46vh] w-full" />}
+          {!desktop && <div className={clsx("w-full transition-[height] duration-300", panelOpen ? "h-[44vh]" : "h-24")} />}
         </div>
 
         {desktop ? (
@@ -209,12 +210,23 @@ export default function ClipEditor() {
             <div key={tool} className="anim-rise py-5">{panel}</div>
           </div>
         ) : (
-          <div className="glass pb-safe fixed inset-x-0 bottom-0 z-30 border-t">
-            <div key={tool} className="anim-rise max-h-[34vh] overflow-y-auto px-4 pb-2 pt-3">{panel}</div>
+          <div className="glass pb-safe fixed inset-x-0 bottom-0 z-30 rounded-t-3xl border-t shadow-[0_-10px_30px_-12px_rgba(0,0,0,0.25)]">
+            {panelOpen && (
+              <>
+                <div className="flex items-center justify-between px-4 pt-2">
+                  <span className="text-sm font-bold">{TOOLS.find((x) => x.id === tool)?.label}</span>
+                  <button onClick={() => setPanelOpen(false)} className="grad-brand flex h-8 items-center gap-1 rounded-full px-3 text-xs font-semibold text-white" aria-label="Done">
+                    <Check weight="bold" className="h-3.5 w-3.5" /> Done
+                  </button>
+                </div>
+                <div key={tool} className="anim-rise max-h-[32vh] overflow-y-auto overscroll-contain px-4 pb-2 pt-2">{panel}</div>
+              </>
+            )}
             <div className="no-scrollbar flex gap-1 overflow-x-auto border-t border-line px-2 py-1.5">
               {TOOLS.map((tl) => (
-                <button key={tl.id} onClick={() => setTool(tl.id)} className={clsx("flex min-w-16 flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 text-[10px] font-semibold transition active:scale-95", tool === tl.id ? "text-ink" : "text-ink-3")}>
-                  <tl.icon className={clsx("h-6 w-6 transition", tool === tl.id && "scale-110 text-brand")} weight={tool === tl.id ? "fill" : "regular"} />{tl.label}
+                <button key={tl.id} onClick={() => { if (tool === tl.id && panelOpen) setPanelOpen(false); else { setTool(tl.id); setPanelOpen(true); } }}
+                  className={clsx("flex min-w-16 flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 text-[10px] font-semibold transition active:scale-95", tool === tl.id && panelOpen ? "text-ink" : "text-ink-3")}>
+                  <tl.icon className={clsx("h-6 w-6 transition", tool === tl.id && panelOpen && "scale-110 text-brand")} weight={tool === tl.id && panelOpen ? "fill" : "regular"} />{tl.label}
                 </button>
               ))}
             </div>
@@ -293,7 +305,7 @@ function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord }: {
         </div>
       ) : (
         <div ref={box} onClick={toggle} className="relative w-full overflow-hidden rounded-3xl bg-black shadow-2xl"
-          style={{ aspectRatio: aspect, maxWidth: aspect < 1 ? "min(100%, 340px, calc(50dvh * 0.5625))" : "min(100%, 640px)" }}>
+          style={{ aspectRatio: aspect, maxWidth: aspect < 1 ? `min(100%, 340px, calc((100dvh - 330px) * ${aspect}))` : "min(100%, 640px)" }}>
           {fit && <VideoBg src={preview!.url} />}
           {split ? (
             <div className="absolute inset-0 grid grid-rows-2">

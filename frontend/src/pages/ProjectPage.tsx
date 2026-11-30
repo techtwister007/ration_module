@@ -15,6 +15,7 @@ import { isTeam, useAuth } from "../lib/auth";
 import { fmtDuration, fmtTime, scoreColor, slug } from "../lib/format";
 import { openUpgrade, useCountUp } from "../lib/hooks";
 import type { Clip, Project } from "../lib/types";
+import { copyText } from "../lib/clipboard";
 
 export const STATUS_LABEL: Record<string, { label: string; tone: "neutral" | "brand" | "ok" | "warn" | "bad" }> = {
   draft: { label: "Draft", tone: "neutral" }, review: { label: "In review", tone: "brand" }, changes: { label: "Changes asked", tone: "warn" },
@@ -103,7 +104,7 @@ export default function ProjectPage() {
                   <MagnifyingGlass className="h-4 w-4 text-ink-3" />
                   <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search clips" className="w-full bg-transparent outline-none" />
                 </label>
-                <Select value={sort} onChange={(e) => setSort(e.target.value as "score" | "time")} className="h-10 w-auto">
+                <Select value={sort} onChange={(e) => setSort(e.target.value as "score" | "time")} className="h-10 w-auto!">
                   <option value="score">Viral score</option>
                   <option value="time">Timeline</option>
                 </Select>
@@ -265,7 +266,7 @@ function CopyBox({ title, text }: { title: string; text: string }) {
     <Card className="p-4">
       <div className="mb-2 flex items-center justify-between">
         <div className="text-sm font-semibold">{title}</div>
-        <Button size="xs" variant="ghost" onClick={() => navigator.clipboard.writeText(text).then(() => toast("Copied", "ok"))}><Copy className="h-3.5 w-3.5" /> Copy</Button>
+        <Button size="xs" variant="ghost" onClick={() => copyText(text).then(() => toast("Copied", "ok"))}><Copy className="h-3.5 w-3.5" /> Copy</Button>
       </div>
       <p className="whitespace-pre-wrap text-sm text-ink-2">{text}</p>
     </Card>

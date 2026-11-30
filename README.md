@@ -1,170 +1,141 @@
-# ClipKaro — AI clips from long videos (PWA)
+# ClipKaro — AI clips from long videos (PWA for creators & agencies)
 
-Paste a YouTube link or upload a video, and you get vertical clips with a viral score, animated captions and a hook title. It's mobile-first, installable as a PWA, and also works on tablets and desktops.
+Paste a YouTube link or upload a video and get vertical clips back. Each clip comes with a viral score, animated captions and a hook. The editor also covers filler removal, covers/thumbnails, brand kits, a content calendar and client approvals.
 
-> The product plan, competitor research and cost model are in [`PLAN.md`](PLAN.md).
+It's mobile-first, installable as a PWA, works on tablets and desktops, and has light and dark themes.
 
-| Create (mobile) | Clips (mobile) | Editor (desktop) |
-|---|---|---|
-| ![](docs/screenshots/mobile-create.jpg) | ![](docs/screenshots/mobile-clips.jpg) | ![](docs/screenshots/desktop-editor.jpg) |
+> Product plans: [`PLAN.md`](PLAN.md) (market, costs) · [`docs/PLAN-v2.md`](docs/PLAN-v2.md) (design, editor, agency, owner console)
 
-Caption styles rendered by the export engine (the last one shows Hindi):
-![](docs/screenshots/caption-styles.jpg)
+![Mobile](docs/screenshots/mobile.jpg)
 
-## Features
+| Editor (desktop) | Agency board |
+|---|---|
+| ![](docs/screenshots/editor-desktop.jpg) | ![](docs/screenshots/board.jpg) |
+| **Brand kit** | **Owner console** |
+| ![](docs/screenshots/brand-kit.jpg) | ![](docs/screenshots/owner-console.jpg) |
 
-**Create**
-- Paste a YouTube link: a preview card shows the title, duration and channel.
-- Or upload from your phone or computer. Uploads are resumable and survive bad networks.
-- On Android, share a link from the YouTube app straight into ClipKaro (PWA share target).
-- Options:
-  - clip length (Auto, <30 s, 30–60 s, 60–90 s, 90 s–3 min)
-  - "find moments about…" prompt
-  - genre
-  - spoken language: Hindi/Hinglish, 10 Indian languages and more
-  - processing timeframe
-  - caption style
-  - aspect ratio
+Client review portal · calendar · post kit:
+![](docs/screenshots/review-calendar.jpg)
 
-**Find clips without downloading the video**
-1. YouTube captions are used first (free).
-2. If a video has no captions, its audio is transcribed with Groq Whisper.
-3. An AI model (an OpenAI-compatible LLM, Groq by default) picks the moments. Each clip gets a **viral score, a reason, a hook, a title, a post caption and hashtags**.
-4. A free offline picker takes over if the AI model fails.
+Render engine output (cover frame, brand logo, filler cut, keyword colors, CTA end card, progress bar, split-screen):
+![](docs/screenshots/render-brand.jpg)
 
-**Download only what you export**
-- Only the exported clip's section is downloaded (`yt-dlp --download-sections`), with ±5 s padding.
-- Sections are cached, so re-exporting after an edit costs nothing.
+## What's inside
 
-**Editor**
-- Live caption preview (WYSIWYG for uploads).
-- 8 caption templates.
-- Edit caption text.
-- Trim with snapping to word boundaries.
-- Framing: auto face-tracking, center, or fit with a blurred background.
-- Aspect ratios: 9:16, 1:1, 4:5, 16:9.
-- Hook title for the first 3 seconds.
-- Post caption.
+### Creators
+- **Create:** paste a link (instant preview card), use the paste button, upload (resumable), or share from the YouTube app on Android (share target).
+  - Options: clip length, "find moments about…", genre, language (Hindi/Hinglish + 15), timeframe, caption style, aspect ratio, remove fillers.
+- **Finding clips without downloading the video:** YouTube captions are tried first. If there are none, the audio is transcribed with Groq Whisper.
+  - An AI model then picks the clips. Each gets a **viral score, reason, hook, title, caption, hashtags and highlight keywords**.
+- **Mobile editor:** full-screen preview, a word timeline and a tool dock: **Captions · Cut · Trim · Layout · Hook · Cover · Brand · Post**. Undo/redo and autosave.
+  - **Captions:** 8 templates, color, size, position, words per line, edit text, **translate** to 15+ languages or Hinglish.
+  - **Cut:** remove **filler words** (um/uh, plus verbal habits like "matlab"/"basically"), **tighten pauses**, or **tap words to cut them**. The preview skips the removed parts live.
+  - **Layout:** auto face-tracking, center, fit with blur, **split screen** for 2 speakers. Aspect 9:16, 1:1, 4:5 or 16:9.
+  - **Hook:** title overlay plus AI hook ideas.
+  - **Cover / thumbnail maker:** AI picks the best frames (face + sharpness). Five clickbait-style templates, AI cover text, stickers. Exports a 9:16 cover and a 16:9 YouTube thumbnail, and can be used as the video's first frame.
+  - YouTube clips get a cheap 360p preview so the 9:16 preview matches the export.
+- **Export:** H.264 at 1080p (720p with a watermark on the trial), loudness normalized, captions burned in (Indian scripts supported).
+  - The brand kit adds logo, font, colors, CTA end card, progress bar and intro/outro.
+  - Then: **share sheet with platform icons**, download, ZIP of all clips, SRT/VTT.
+- **Calendar:** week, month or list view. Schedule on 9 platforms with best-time hints and an AI caption rewrite per platform.
+  - At post time a **push notification and email** open a **post kit** (video + caption copied + one-tap share). Also an iCal feed.
+- **Repurpose pack:** YouTube chapters, SEO title and description, tags, LinkedIn post, X thread, blog outline and quote lines.
+- **Account:**
+  - email-OTP or Google login and onboarding
+  - referrals and gift codes
+  - GST invoices
+  - light/dark/system theme, Hindi UI, "reduce effects" for old phones
+  - push notifications
+  - data export and account deletion
+  - NPS feedback
 
-**Export**
-- 1080×1920 H.264 (720p on the free trial, with a watermark).
-- Loudness normalized to -14 LUFS.
-- Captions burned in with libass, including Indian scripts.
-- Then **Share** (native share sheet → Instagram, YouTube, WhatsApp), **Download**, or copy caption + hashtags.
+### Agencies & teams
+- **Team workspaces** with roles (owner/admin/editor), email invites and a workspace switcher.
+- **Clients:** each has its own brand kit, monthly video limit and calendar, plus a client switcher in the header.
+- **Client review portal:** a magic link with no login. White-labeled with your name, logo and color. Clients approve, request changes or comment, and the team is notified.
+- **Board (kanban):** Draft → In review → Changes → Approved → Scheduled → Posted. Comments with @mentions, assignees and an activity log.
+- **Bulk create** (20 links), a printable **monthly client report**, and the **Agency plan**: shared pool, unlimited clients, 5 seats.
 
-**SaaS**
-- Plans and quotas: free trial = 2 videos lifetime, paid = a fixed monthly quota.
-- The video credit is refunded if processing fails.
-- Global spend cap for the free tier.
-- Signup rate limit.
-- Razorpay checkout (UPI and cards) or manual plan grants by an admin.
-- Admin dashboard: success rate, latency and cost per provider, recent errors, plan grants.
-
-**Ops**
-- Background job worker with crash recovery.
-- Retention janitor that deletes old files.
-- Offline test suite.
-- Provider benchmark tool.
-- Docker image and CI workflow.
+### You (the owner) — `/admin`
+- **Overview:** MRR, revenue, API cost and margin, conversion, active users, signups/revenue chart, queue health.
+- **Users:** search, grant plans, gift videos, reset trial, suspend, **log in as user**. Everything is audited.
+- **Providers:** success rate, latency and cost per provider. **Switch providers and AI models live.** Free-tier kill switch.
+- **Growth:** coupons (% off, ₹ off, bonus videos), **live plan and price editor**, NPS feedback.
+- **Ops & safety:** jobs (retry/cancel), **DMCA takedown** across all users, announcement banner, broadcast to segments, audit log.
+- **Payments:** list and refunds.
 
 ## Quick start
 
 ### 1. Offline demo (no keys, no internet)
 ```bash
-./scripts/demo.sh             # needs python3, node 20+, ffmpeg
-# open http://localhost:8000 and sign up with any email
+./scripts/demo.sh        # needs python3, node 20+, ffmpeg  → http://localhost:8000
 ```
-Mock providers turn a generated test video into clips, so you can click through the whole app.
+Sign up with any email. In demo/dev mode the 6-digit code shows on screen.
+
+The demo admin is `owner@clipkaro.dev`. Set `ADMIN_EMAILS=you@x.com ./scripts/demo.sh` to use your own.
 
 ### 2. With your keys (real videos)
-Requirements: Python 3.11+, Node 20+, **ffmpeg**, and **[Deno](https://deno.com)** (yt-dlp needs it for YouTube).
-
+Requirements: Python 3.11+, Node 20+, **ffmpeg** and **[Deno](https://deno.com)** (yt-dlp needs it for YouTube).
 ```bash
-cp .env.example .env          # then fill in the values below
-#   ENV=dev  SECRET_KEY=<random>  YOUTUBE_API_KEY=...  GROQ_API_KEY=...  ADMIN_EMAILS=you@x.com
-./scripts/dev.sh              # API on :8000, app on http://localhost:5173
+cp .env.example .env     # set ENV=dev, SECRET_KEY, YOUTUBE_API_KEY, GROQ_API_KEY, ADMIN_EMAILS
+./scripts/dev.sh         # API :8000 + app http://localhost:5173
 ```
-
-Production-style, single process:
-```bash
-cd frontend && npm install && npm run build && cd ..
-cd backend && pip install -r requirements.txt && set -a && . ../.env && set +a
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
+For production, also set `RESEND_API_KEY` (sign-in codes by email), Razorpay keys and company details for invoices.
 
 ### 3. Docker
 ```bash
-cp .env.example .env && docker compose up -d --build   # http://localhost:8000
+cp .env.example .env && docker compose up -d --build     # http://localhost:8000
 ```
-I couldn't build the image in the environment this was written in (no Docker daemon there). It follows a standard pattern, but run it once before you rely on it.
+The image has not been built in the environment where this was written (no Docker daemon there), so build it once before relying on it.
 
-## ⚠️ YouTube downloads: where to run the server
+> **Upgrading from v1:** the database schema changed (workspaces). Delete `data/app.db` once; there are no migrations yet.
 
-YouTube blocks most **cloud/datacenter IPs** with its "Sign in to confirm you're not a bot" check. Every clipping tool hits this.
+## ⚠️ Where to run YouTube downloads
+YouTube blocks most cloud/datacenter IPs ("confirm you're not a bot").
+- **For testing, run on your own computer or home server.**
+- **On a VPS, pick one:**
+  - set `YTDLP_PROXY` (a residential proxy),
+  - add `sieve` to `VIDEO_SOURCES`,
+  - or run only the worker at home (`python -m app.worker`) against a shared Postgres.
+- **Uploads always work.**
 
-- **For testing, run the app on your own computer or a home server.** A home internet IP usually works with plain yt-dlp.
-- **Analysis often works even when downloads don't.** Metadata comes from the YouTube Data API key, and captions are small requests.
-- **When you deploy to a VPS, use one of these:**
-  - set `YTDLP_PROXY` (a residential proxy, pay per GB),
-  - add `sieve` to `VIDEO_SOURCES` with `SIEVE_API_KEY`,
-  - or run only the worker at home (`python -m app.worker`) against a shared Postgres database.
-- **Uploads always work**, and the app offers "Upload the file instead" when a link fails.
+## Testing
+```bash
+cd backend && python -m pytest -q                       # 21 tests, offline (API, quotas, render, agency, AI tools mocked)
+./scripts/demo.sh &                                     # then, with Playwright available:
+node e2e/journeys.cjs /tmp/shots data/demo/sample.mp4   # 15 real-browser journeys: creator (phone), agency (desktop), client portal, owner
+python bench/benchmark.py --links my_links.txt --sources ytdlp --captions ytdlp --transcribe groq   # compare providers on real links
+```
 
-## Testing with real videos (before paying for any API)
+## Swapping providers
+These are env vars, or can be changed **live** in Admin → Providers:
 
-1. Put 20–50 links in a text file. Mix Hindi and English, short and long, with and without captions.
-2. Run the benchmark:
-   ```bash
-   python bench/benchmark.py --links my_links.txt --sources ytdlp --captions ytdlp --transcribe groq --section 30
-   ```
-   It prints success rate, median time, MB and estimated cost for each provider, and saves a CSV.
-3. In the app, open **Admin** for live per-provider success, latency and cost on real usage.
-4. To try a paid provider later, add its key to `.env` and add its name to the chain, e.g. `VIDEO_SOURCES=ytdlp,sieve`. Re-run the benchmark and compare.
-
-## Swapping providers (config only)
-
-| Env var | Options (tried left → right) |
+| Setting | Options (tried left → right) |
 |---|---|
 | `METADATA_PROVIDERS` | `youtube_api`, `ytdlp` |
 | `CAPTION_PROVIDERS` | `ytdlp` |
 | `VIDEO_SOURCES` | `ytdlp`, `sieve` |
-| `TRANSCRIBERS` | `groq`, `sarvam` (Indian languages; skipped for trial users) |
-| `CLIP_PICKERS` | `llm` (any OpenAI-compatible: Groq, OpenAI, Gemini, OpenRouter via `LLM_BASE_URL`), `heuristic` |
-| `LLM_MODEL` / `GROQ_STT_MODEL` | comma lists; if a model is retired, the next one is tried |
-
-To add a vendor:
-1. Write a class implementing the protocol in `backend/app/providers/base.py`.
-2. Register it in `providers/registry.py`.
-3. Add its name to the env var.
-
-Every call is logged to `provider_calls` with success, latency and estimated cost.
+| `TRANSCRIBERS` | `groq`, `sarvam` (Indian languages, paid users) |
+| `CLIP_PICKERS` | `llm` (any OpenAI-compatible endpoint), `heuristic` |
+| `LLM_MODEL`, `GROQ_STT_MODEL` | comma lists with automatic fallback when a model is retired |
 
 ## Architecture
-
 ```
-PWA (Vite + React + Tailwind, frontend/)  ──/api──►  FastAPI (backend/app)
-                                                    ├── routers: auth, projects, clips, billing, files
-                                                    ├── worker.py   DB job queue (analyze, export) + janitor
-                                                    ├── pipeline.py ANALYZE: metadata → transcript → AI picks
-                                                    │               EXPORT:  section → reframe → captions → mp4
-                                                    ├── providers/  youtube.py (API, yt-dlp, Sieve) · ai.py (Groq, Sarvam, LLM, heuristic)
-                                                    └── engine/     media.py · captions.py (ASS templates) · reframe.py · render.py
-Storage: local disk (data/), SQLite by default, Postgres via DATABASE_URL
-```
-
-## Tests
-
-```bash
-cd backend && python -m pytest -q          # 18 tests, no network: API flow, quotas, render, adapters (mocked HTTP)
-./scripts/demo.sh & node e2e/smoke.cjs /tmp/shots data/demo/sample.mp4   # browser smoke test (needs Playwright)
+PWA  (frontend/: Vite + React + Tailwind v4, Phosphor icons, custom service worker: offline + web push)
+ │  SSE live updates · REST
+FastAPI (backend/app)
+ ├─ routers: auth (OTP/Google) · team (workspaces, clients, brand kits) · projects · clips (editor tools)
+ │           calendar (+ public review portal, iCal) · billing (Razorpay, coupons, GST invoices) · admin
+ ├─ worker.py   DB job queue: analyze · export · preview · repurpose  + reminders + retention janitor
+ ├─ pipeline.py analyze (no download) → export (section download → cuts → reframe → captions → brand → mp4)
+ ├─ engine/     media · captions (ASS) · edit (fillers/silences/cuts) · reframe · render (logo, CTA, intro/outro)
+ └─ providers/  youtube (Data API, yt-dlp, Sieve) · ai (Groq, Sarvam, LLM, heuristic, creative helpers)
+Storage: local disk (data/) · SQLite (or Postgres via DATABASE_URL)
 ```
 
-## Known limitations and next steps
-
-- **Untested against live services from here:**
-  - Groq, YouTube Data API, Sarvam, Sieve, Razorpay and Google sign-in were only tested against mocked responses. The build sandbox had no internet access to them.
-  - The Sieve and Sarvam adapters follow their public docs but are **disabled by default**.
-  - Verify each with the benchmark before enabling it.
-- **Face tracking:** uses OpenCV Haar cascades, which are fast and free but basic. A MediaPipe/YuNet adapter would improve it.
-- **Not built yet:** filler-word removal, direct posting to social platforms (use Share), team workspaces, brand kits.
-- **Scaling:** SQLite and local disk are fine to start. Move to Postgres + R2/S3 and run the worker separately when you scale.
+## Known limitations
+- **Not tested against live services:** Groq, YouTube API, Resend, Razorpay, Google sign-in, Sarvam, Sieve and web push delivery were only tested against mocked responses. Validate each with real keys (the benchmark and the Admin → Providers page help).
+- **Auto-posting:** reminders + post kit + share sheet work today. Direct auto-publishing via platform APIs needs platform app approvals; plug in self-hosted Postiz or direct APIs later.
+- **Face tracking** uses OpenCV Haar cascades: free and fast, but basic.
+- **Infrastructure:** no DB migrations yet (Alembic recommended before production). Local disk storage; an S3/R2 adapter fits behind `storage.py`.
+- **Background music library:** not included, pending a properly licensed catalogue.

@@ -13,6 +13,7 @@ import { enablePush, pushState } from "../lib/push";
 import { getLite, setLite } from "../lib/theme";
 import type { Usage } from "../lib/types";
 import { extractYouTubeUrl } from "../lib/format";
+import { copyText } from "../lib/clipboard";
 
 export function PricingPage() {
   const { usage, workspace } = useAuth();
@@ -101,7 +102,7 @@ export function AccountPage() {
       <Card className="space-y-3 p-5">
         <div className="flex items-center gap-2 text-sm font-semibold"><Gift weight="duotone" className="h-5 w-5 text-brand" /> Invite friends, get free videos</div>
         <p className="text-sm text-ink-2">You both get {config?.referral_bonus_videos ?? 1} bonus video when a friend signs up with your link.</p>
-        <div className="flex gap-2"><Input readOnly value={refLink} /><Button variant="secondary" onClick={() => navigator.clipboard.writeText(refLink).then(() => toast("Link copied", "ok"))}><Copy className="h-4 w-4" /></Button></div>
+        <div className="flex gap-2"><Input readOnly value={refLink} /><Button variant="secondary" onClick={() => copyText(refLink).then(() => toast("Link copied", "ok"))}><Copy className="h-4 w-4" /></Button></div>
         <div className="flex gap-2"><Input placeholder="Have a gift code?" value={code} onChange={(e) => setCode(e.target.value)} className="uppercase" /><Button variant="secondary" disabled={!code} loading={redeem.isPending} onClick={() => redeem.mutate()}>Redeem</Button></div>
       </Card>
       <Card className="space-y-4 p-5">
@@ -138,6 +139,7 @@ export function AccountPage() {
           {["terms", "privacy", "refund", "contact"].map((p) => <Link key={p} to={`/legal/${p}`} className="capitalize underline-offset-2 hover:underline">{p === "refund" ? "Refund policy" : p}</Link>)}
         </div>
       </Card>
+      <FeedbackCard />
       <Button variant="ghost" className="w-full" onClick={() => { logout(); nav("/login"); }}><SignOut className="h-4 w-4" /> Log out</Button>
     </div>
   );
@@ -202,4 +204,32 @@ export function SharePage() {
     nav("/", { replace: true, state: found ? { url: found } : {} });
   }, [sp, nav]);
   return <div className="flex justify-center py-24"><Spinner /></div>;
+}
+
+function FeedbackCard() {
+  const toast = useToast();
+  const [score, setScore] = useState<number | null>(null);
+  const [text, setText] = useState("");
+  const [sent, setSent] = useState(false);
+  const send = useMutation({
+    mutationFn: () => api("/api/feedback", { method: "POST", json: { score, text } }),
+    onSuccess: () => { setSent(true); toast("Thank you! 💜", "ok"); },
+  });
+  if (sent) return <Card className="p-5 text-center text-sm text-ink-2">Thanks for the feedback — it shapes what we build next.</Card>;
+  return (
+    <Card className="space-y-3 p-5">
+      <div className="text-sm font-semibold">How likely are you to recommend ClipKaro to a friend?</div>
+      <div className="grid grid-cols-11 gap-1">
+        {Array.from({ length: 11 }).map((_, i) => (
+          <button key={i} onClick={() => setScore(i)} className={`h-9 rounded-lg text-xs font-bold transition ${score === i ? "grad-brand text-white" : "bg-surface-2 text-ink-2 hover:bg-surface-3"}`}>{i}</button>
+        ))}
+      </div>
+      {score !== null && (
+        <div className="anim-rise space-y-2">
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} placeholder="What should we improve?" className="w-full rounded-xl border border-line bg-surface-2 p-3 text-sm outline-none focus:border-brand" />
+          <Button size="sm" loading={send.isPending} onClick={() => send.mutate()}>Send feedback</Button>
+        </div>
+      )}
+    </Card>
+  );
 }

@@ -12,6 +12,7 @@ import { api, ApiError } from "../lib/api";
 import { canAdmin, isTeam, useAuth } from "../lib/auth";
 import { openUpgrade, useClients, useKits, useTemplates } from "../lib/hooks";
 import type { Clip, ClientT, Kit } from "../lib/types";
+import { copyText } from "../lib/clipboard";
 
 const COLORS = ["#8b5cf6", "#ec4899", "#f97316", "#22c55e", "#0ea5e9", "#eab308", "#ef4444", "#14b8a6"];
 
@@ -61,7 +62,7 @@ export function ClientsPage() {
                 <div className="h-1.5 overflow-hidden rounded-full bg-surface-3"><div className="h-full rounded-full transition-all" style={{ width: `${c.monthly_video_limit ? Math.min(100, (c.videos_this_month / c.monthly_video_limit) * 100) : 8}%`, background: c.color }} /></div>
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
-                <Button size="sm" variant="secondary" onClick={() => navigator.clipboard.writeText(link(c)).then(() => toast("Review link copied — send it to your client", "ok"))}><Copy className="h-4 w-4" /> Review link</Button>
+                <Button size="sm" variant="secondary" onClick={() => copyText(link(c)).then(() => toast("Review link copied — send it to your client", "ok"))}><Copy className="h-4 w-4" /> Review link</Button>
                 <Link to={`/report/${c.id}`}><Button size="sm" variant="secondary"><ChartBar className="h-4 w-4" /> Monthly report</Button></Link>
                 {canAdmin(role) && <Button size="sm" variant="ghost" onClick={() => confirm("Create a new link? The old one stops working.") && rotate.mutate(c.id)}><ArrowsClockwise className="h-4 w-4" /></Button>}
                 {canAdmin(role) && <Button size="sm" variant="ghost" onClick={() => confirm(`Archive ${c.name}?`) && archive.mutate(c.id)} aria-label="Archive"><Trash className="h-4 w-4" /></Button>}
@@ -153,7 +154,7 @@ export function TeamPage() {
   });
   const invite = useMutation({
     mutationFn: () => api<{ link: string }>("/api/workspace/invites", { method: "POST", json: { email, role: irole } }),
-    onSuccess: (r) => { setEmail(""); qc.invalidateQueries({ queryKey: ["workspace"] }); navigator.clipboard?.writeText(r.link); toast("Invite sent — link copied too", "ok"); },
+    onSuccess: (r) => { setEmail(""); qc.invalidateQueries({ queryKey: ["workspace"] }); copyText(r.link); toast("Invite sent — link copied too", "ok"); },
     onError: onErr(toast),
   });
   const act = useMutation({
@@ -298,7 +299,7 @@ export function BrandPage() {
       {isLoading ? <Skeleton className="h-96" /> : !kits?.length ? (
         <Empty icon={<Palette weight="duotone" className="h-8 w-8" />} title="Create your brand kit" text="Make every clip look like yours in one tap." action={<Button onClick={() => create.mutate()}><Plus className="h-4 w-4" /> Create brand kit</Button>} />
       ) : (
-        <div className="grid gap-5 lg:grid-cols-[240px_1fr]">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
           <div className="no-scrollbar flex gap-2 overflow-x-auto lg:flex-col">
             {kits.map((k) => (
               <button key={k.id} onClick={() => setSel(k.id)} className={clsx("depth flex shrink-0 items-center gap-2.5 rounded-2xl p-2.5 text-left transition", kit?.id === k.id && "ring-grad")}>
@@ -350,7 +351,7 @@ function KitEditor({ kit }: { kit: Kit }) {
   const del = useMutation({ mutationFn: () => api(`/api/brand-kits/${kit.id}`, { method: "DELETE" }), onSuccess: () => qc.invalidateQueries({ queryKey: ["kits"] }) });
   const pos = k.logo.pos ?? "tr";
   return (
-    <div className="grid gap-5 xl:grid-cols-[1fr_260px]">
+    <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_260px]">
       <div className="space-y-5">
         <Card className="space-y-4 p-5">
           <Input value={k.name} onChange={(e) => setK({ ...k, name: e.target.value })} onBlur={() => set({ name: k.name })} className="text-lg font-bold" />

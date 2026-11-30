@@ -8,6 +8,7 @@ import { Badge, Button, Card, Empty, Input, Segmented, Skeleton, Textarea, useTo
 import { api } from "../lib/api";
 import { fmtPrecise, timeAgo } from "../lib/format";
 import type { CommentT } from "../lib/types";
+import { copyText } from "../lib/clipboard";
 
 interface PortalClip {
   id: string; title: string; status: string; duration: number; caption_text: string; hashtags: string[]; video_url: string; thumb_url: string;
@@ -93,7 +94,7 @@ function PortalCard({ c, token, name, accent, onDone }: { c: PortalClip; token: 
         <div className="font-bold">{c.title}</div>
         {c.caption_text && (
           <div className="rounded-2xl bg-surface-2 p-3 text-sm text-ink-2">
-            <div className="mb-1 flex justify-between text-xs text-ink-3">Caption <button onClick={() => navigator.clipboard.writeText(c.caption_text)}><Copy className="h-3.5 w-3.5" /></button></div>
+            <div className="mb-1 flex justify-between text-xs text-ink-3">Caption <button onClick={() => copyText(c.caption_text)}><Copy className="h-3.5 w-3.5" /></button></div>
             {c.caption_text} <span className="text-brand">{c.hashtags.join(" ")}</span>
           </div>
         )}

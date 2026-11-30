@@ -197,6 +197,31 @@ function NotificationsButton() {
   );
 }
 
+function StatusBanners() {
+  const { usage } = useAuth();
+  const [online, setOnline] = useState(typeof navigator === "undefined" ? true : navigator.onLine);
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => {
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+    };
+  }, []);
+  return (
+    <>
+      {!online && <div className="anim-rise bg-amber-500 px-4 py-1.5 text-center text-xs font-semibold text-black">You're offline — showing saved data. Changes will sync when you're back.</div>}
+      {usage?.expired && (
+        <Link to="/pricing" className="block bg-red-500 px-4 py-1.5 text-center text-xs font-semibold text-white">
+          Your plan has ended — you're on the free trial limits. Renew to keep 1080p exports and your quota →
+        </Link>
+      )}
+    </>
+  );
+}
+
 function Banner() {
   const { config } = useAuth();
   const b = config?.banner;
@@ -305,6 +330,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
       </aside>
 
+      <StatusBanners />
       <Banner />
       {/* top bar */}
       {!immersive && (

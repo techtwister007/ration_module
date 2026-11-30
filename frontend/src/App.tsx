@@ -42,12 +42,18 @@ function PageLoading() {
 function hideSplash() {
   const s = document.getElementById("splash");
   if (!s || s.classList.contains("hide")) return;
-  // keep the brand moment at least ~1.1 s so the animation completes
-  const shown = performance.now();
+  // first open of a session: let the brand animation finish (~1.1 s); afterwards: get out of the way
+  let first = true;
+  try {
+    first = !sessionStorage.getItem("ck_splashed");
+    sessionStorage.setItem("ck_splashed", "1");
+  } catch {
+    /* ignore */
+  }
   setTimeout(() => {
     s.classList.add("hide");
     setTimeout(() => s.remove(), 500);
-  }, Math.max(0, 1150 - shown));
+  }, first ? Math.max(0, 1150 - performance.now()) : 0);
 }
 
 export default function App() {

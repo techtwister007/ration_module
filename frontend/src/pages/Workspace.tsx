@@ -18,6 +18,7 @@ import { useClients } from "../lib/hooks";
 import type { Clip, ClipStatus, PostT } from "../lib/types";
 import { useProjects } from "./Home";
 import { ScoreBadge, STATUS_LABEL } from "./ProjectPage";
+import { copyText } from "../lib/clipboard";
 
 export function ProjectsPage() {
   const qc = useQueryClient();
@@ -183,9 +184,9 @@ export function CalendarPage() {
       <PageHeader title="Calendar" subtitle="Plan posts. We remind you at post time with a ready-to-post kit."
         actions={<>
           <Segmented value={view} onChange={setView} className="w-60" options={[{ value: "week", label: "Week" }, { value: "month", label: "Month" }, { value: "list", label: "List" }]} />
-          {q.data?.ical_url && <Button size="sm" variant="secondary" onClick={() => navigator.clipboard.writeText(q.data!.ical_url).then(() => toast("Calendar feed copied — add it to Google/Apple Calendar", "ok"))}><LinkIcon className="h-4 w-4" /> iCal</Button>}
+          {q.data?.ical_url && <Button size="sm" variant="secondary" onClick={() => copyText(q.data!.ical_url).then(() => toast("Calendar feed copied — add it to Google/Apple Calendar", "ok"))}><LinkIcon className="h-4 w-4" /> iCal</Button>}
         </>} />
-      <div className="grid gap-5 lg:grid-cols-[1fr_260px]">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_260px]">
         <div>
           {view !== "list" && (
             <div className="mb-3 flex items-center gap-2">
@@ -294,7 +295,7 @@ export function PostKitPage() {
       ) : <Card className="p-4 text-sm text-ink-2">This clip isn't exported yet. <Link to={`/clips/${post.clip_id}`} className="font-semibold text-brand">Open the editor</Link> to export it.</Card>}
       <Card className="p-4">
         <div className="mb-2 flex items-center justify-between"><span className="text-xs font-semibold uppercase tracking-wide text-ink-3">Caption</span>
-          <Button size="xs" variant="ghost" onClick={() => navigator.clipboard.writeText(text).then(() => toast("Copied", "ok"))}><Copy className="h-3.5 w-3.5" /> Copy</Button></div>
+          <Button size="xs" variant="ghost" onClick={() => copyText(text).then(() => toast("Copied", "ok"))}><Copy className="h-3.5 w-3.5" /> Copy</Button></div>
         <p className="whitespace-pre-wrap text-sm">{text}</p>
       </Card>
       {clip?.video_url && <ShareButton clip={{ ...clip, caption_text: post.caption || clip.caption_text }} size="md" />}

@@ -244,7 +244,7 @@ export function CoverMaker({ clip, open, onClose, onSaved, ai }: { clip: Clip; o
           <Button className="flex-1" loading={busy} onClick={save}>Save cover</Button>
         </div>
       }>
-      <div className="grid gap-5 md:grid-cols-[minmax(0,260px)_1fr]">
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-[minmax(0,260px)_minmax(0,1fr)]">
         <div className="space-y-2">
           <Segmented value={view} onChange={setView} options={[{ value: "tall", label: "Reels 9:16" }, { value: "wide", label: "YouTube 16:9" }]} />
           <div className={clsx("mx-auto overflow-hidden rounded-2xl bg-black shadow-xl", view === "tall" ? "aspect-[9/16] w-full max-w-[260px]" : "aspect-video w-full")}>

@@ -51,7 +51,7 @@ function Bars({ data, k, color }: { data: { date: string; [k: string]: number | 
   return (
     <div className="flex h-28 items-end gap-1">
       {data.map((d) => (
-        <div key={d.date} className="group relative flex-1">
+        <div key={d.date} className="group relative flex h-full flex-1 flex-col justify-end">
           <div className="rounded-t-md transition-all" style={{ height: `${(Number(d[k]) / max) * 100}%`, minHeight: 2, background: color }} />
           <div className="pointer-events-none absolute -top-7 left-1/2 hidden -translate-x-1/2 whitespace-nowrap rounded-md bg-ink px-1.5 py-0.5 text-[10px] text-bg group-hover:block">{d.date.slice(5)}: {d[k]}</div>
         </div>
@@ -110,7 +110,7 @@ function UsersTab() {
     onError: (e) => toast((e as Error).message, "error"),
   });
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
       <Card className="overflow-hidden">
         <div className="border-b border-line p-3"><Input placeholder="Search email or name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
         <div className="max-h-[65vh] overflow-y-auto">

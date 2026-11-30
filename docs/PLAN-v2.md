@@ -1,5 +1,7 @@
 # ClipKaro v2 — Plan (design, editor, agencies, owner console)
 
+> **Status: built.** All phases (A–G) are implemented on this branch — see README.md for what shipped and the known limitations.
+
 Status: planning only. Builds on v1 (the app on this branch).
 
 ---
