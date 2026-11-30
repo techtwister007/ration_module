@@ -1,10 +1,10 @@
 import {
   CalendarBlank, CaretLeft, CaretRight, CheckCircle, Copy, DownloadSimple, FilmStrip, FolderSimple, Kanban, Link as LinkIcon,
-  MagicWand, Play, Plus, Trash,
+  MagicWand, PaperPlaneTilt, Play, Plus, Trash,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { BrandIcon, platformName } from "../components/BrandIcon";
 import { downloadUrl, postText, ShareButton } from "../components/ClipActions";
@@ -322,6 +322,7 @@ function PostRow({ p }: { p: PostT }) {
         <div className="truncate text-sm font-semibold">{p.clip?.title}</div>
         <div className="text-xs text-ink-3">{new Date(p.at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</div>
       </div>
+      {p.auto && p.status !== "posted" && <Badge tone={p.publish_status === "failed" ? "bad" : "ok"}>{p.publish_status === "failed" ? "Auto-post failed" : p.publish_status === "publishing" || p.publish_status === "queued" ? "Publishing…" : "Auto"}</Badge>}
       <Badge tone={p.status === "posted" ? "ok" : p.status === "reminded" ? "warn" : "brand"}>{p.status === "reminded" ? "Due" : p.status}</Badge>
     </Link>
   );
@@ -340,6 +341,17 @@ export function PostKitPage() {
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["calendar"] }); toast("Marked as posted 🎉", "ok"); nav("/calendar"); },
   });
   const del = useMutation({ mutationFn: () => api(`/api/calendar/${id}`, { method: "DELETE" }), onSuccess: () => nav("/calendar") });
+  const publish = useMutation({
+    mutationFn: () => api(`/api/calendar/${id}/publish`, { method: "POST" }),
+    onSuccess: () => { toast("Publishing… we'll notify you when it's live", "ok"); qc.invalidateQueries({ queryKey: ["post", id] }); },
+    onError: (e) => toast((e as Error).message, "error"),
+  });
+  const busy = q.data?.post.publish_status === "queued" || q.data?.post.publish_status === "publishing";
+  useEffect(() => {
+    if (!busy) return;
+    const tm = setInterval(() => qc.invalidateQueries({ queryKey: ["post", id] }), 2500);
+    return () => clearInterval(tm);
+  }, [busy, id, qc]);
   if (!q.data) return <Skeleton className="mx-auto h-[70vh] max-w-md" />;
   const { post, clip } = q.data;
   const text = post.caption || (clip ? postText(clip) : "");
@@ -357,6 +369,19 @@ export function PostKitPage() {
           <Button size="xs" variant="ghost" onClick={() => copyText(text).then(() => toast("Copied", "ok"))}><Copy className="h-3.5 w-3.5" /> Copy</Button></div>
         <p className="whitespace-pre-wrap text-sm">{text}</p>
       </Card>
+      {post.status !== "posted" && (
+        <Card className="space-y-2 p-4" data-testid="auto-post">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-semibold">{post.auto ? "Auto-post" : "Post automatically"}</div>
+            {post.publish_status && <Badge tone={post.publish_status === "failed" ? "bad" : post.publish_status === "published" ? "ok" : "brand"}>{post.publish_status}</Badge>}
+          </div>
+          {post.publish_error && <p className="text-xs text-red-500">{post.publish_error}</p>}
+          <p className="text-xs text-ink-3">{post.auto ? `Goes out automatically at the scheduled time${clip?.video_url ? "" : " (we'll export it first)"}.` : "Connect this platform in Account → Connected accounts to post without opening the app."}</p>
+          <Button className="w-full" variant={post.auto ? "primary" : "secondary"} loading={publish.isPending || busy} onClick={() => publish.mutate()}>
+            <PaperPlaneTilt weight="fill" className="h-4 w-4" /> {busy ? "Publishing…" : "Publish now"}
+          </Button>
+        </Card>
+      )}
       {clip?.video_url && <ShareButton clip={{ ...clip, caption_text: post.caption || clip.caption_text }} size="md" />}
       {post.status !== "posted" ? (
         <Card className="space-y-2 p-4">

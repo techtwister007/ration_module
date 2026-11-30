@@ -15,6 +15,7 @@ from ..plans import usage_summary
 from ..serializers import clip_out, post_out
 from ..storage import get_storage
 from .calendar import PLATFORMS, _aware
+from .social import pick_connection
 
 router = APIRouter(prefix="/api", tags=["insights"])
 
@@ -106,8 +107,10 @@ def batch_schedule(body: BatchIn, ctx: Ctx = Depends(get_ctx)):
         if not c or c.project.workspace_id != ctx.ws.id:
             continue
         for pl in body.platforms:
+            conn = pick_connection(ctx.db, ctx.ws.id, pl, c.project.client_id)
             ctx.db.add(ScheduledPost(workspace_id=ctx.ws.id, client_id=c.project.client_id, clip_id=c.id, platform=pl,
-                                     at=_aware(it.at), caption=c.caption_text, created_by=ctx.user.id))
+                                     at=_aware(it.at), caption=c.caption_text, created_by=ctx.user.id, title=c.title,
+                                     connection_id=conn.id if conn else None))
             created += 1
         if c.status in ("draft", "approved", "review", "changes"):
             c.status = "scheduled"

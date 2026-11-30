@@ -61,6 +61,9 @@ class RenderOpts:
     cover: Path | None = None                                # prepend 0.3 s cover frame
     broll: list[dict] = field(default_factory=list)          # [{t, dur, file}] cutaways, t relative to clip
     plan_out: dict = field(default_factory=dict)             # filled with the AI director's plan summary
+    emojis: list[dict] = field(default_factory=list)         # [{t, e}] animated emoji, t relative to the clip
+    dub_audio: Path | None = None                            # dubbed voice track (clip-relative, already cut)
+    orig_gain: float = 0.0                                   # original audio under the dub (0 = replace)
     brand: Brand = field(default_factory=Brand)
 
 
@@ -128,6 +131,8 @@ def _director(src: Path, a: float, dur: float, sw: int, sh: int, W: int, H: int,
     plan_out.update(reframe.summary(segs))
     plan_out["detector"] = sc.detector if sc else ""
     plan_out["people"] = len(sc.tracks) if sc else 0
+    if sc:
+        plan_out.update(sc.stats)
     fps = sc.fps if sc else 6.0
     segs[0].t0, segs[-1].t1 = 0.0, dur
     cw = int(sh * target_ar) // 2 * 2
@@ -256,6 +261,17 @@ def render_clip(section: Path, rel_start: float, rel_end: float, words_rel: list
             graph += (f";[{idx}:v]scale={lw}:-1,format=rgba,colorchannelmixer=aa={br.logo_opacity:.2f}[lg];"
                       f"[{last}][lg]overlay={xy[0]}:{xy[1]}[v1]")
             last, idx = "v1", idx + 1
+        if o.emojis:
+            from . import emoji as emo
+            from .captions import TEMPLATES
+
+            if emo.available():
+                tp = {**TEMPLATES.get(o.template, TEMPLATES["karaoke"]), **{k: v for k, v in overrides.items() if v not in (None, "")}}
+                fs = int(float(tp["size"]) * (H if H > W else min(W, H) * 1.25))
+                g, ins, last = emo.overlay_graph(last, o.emojis, idx, W, H, float(tp["pos"]), fs, tmp)
+                graph += g
+                inputs += ins
+                idx += len(o.emojis)
         if br.progress_color:
             ph = max(H // 160, 6)
             graph += (f";color=c={br.progress_color.replace('#', '0x')}:s={W}x{ph}:r=30[pb];"
@@ -266,7 +282,17 @@ def render_clip(section: Path, rel_start: float, rel_end: float, words_rel: list
             progress(0.35, "Rendering")
         main = tmp / "main.mp4"
         cmd = ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", graph, "-map", f"[{last}]"]
-        if info["has_audio"]:
+        if o.dub_audio and Path(o.dub_audio).exists():
+            di = idx
+            cmd = cmd[:cmd.index("-filter_complex")] + ["-i", str(o.dub_audio)] + cmd[cmd.index("-filter_complex"):]
+            fc = cmd.index("-filter_complex") + 1
+            if info["has_audio"] and o.orig_gain > 0:  # voice-over: original audio quietly underneath
+                cmd[fc] += (f";[0:a]aresample=48000,volume={o.orig_gain:.2f}[oa];[{di}:a]aresample=48000[da];"
+                            f"[oa][da]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+            else:
+                cmd[fc] += f";[{di}:a]aresample=48000,apad,loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
+            cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
+        elif info["has_audio"]:
             cmd += ["-map", "0:a:0", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "160k",
                     "-ar", "48000", "-ac", "2"]
         else:

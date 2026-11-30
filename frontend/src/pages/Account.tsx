@@ -1,5 +1,6 @@
 import { Bell, Copy, DownloadSimple, Gift, Lightning, Receipt, ShieldCheck, SignOut, Trash, Translate } from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { ConnectionsCard } from "../components/Connections";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ThemeToggle } from "../components/Shell";
@@ -94,6 +95,7 @@ export function AccountPage() {
           <Link to="/pricing"><Button size="sm">{usage.plan.id === "trial" ? "Upgrade" : "Extend"}</Button></Link>
         </Card>
       )}
+      <ConnectionsCard />
       <Card className="space-y-3 p-5">
         <div className="text-sm font-semibold">Profile</div>
         <div className="flex gap-2"><Input value={name} onChange={(e) => setName(e.target.value)} /><Button variant="secondary" onClick={() => api("/api/auth/me", { method: "PATCH", json: { name } }).then(() => { refresh(); toast("Saved", "ok"); })}>Save</Button></div>

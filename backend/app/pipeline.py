@@ -9,7 +9,7 @@ import logging
 import re
 import shutil
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import delete, select
@@ -365,6 +365,10 @@ def export(clip_id: str) -> None:
                 words_abs = all_words
         words_abs = words_in(words_abs, clip.start, clip.end)
         cuts_abs = clip_cuts(all_words or words_abs, clip)
+        dub_tmp = work_dir("dubcut", clip.id)
+        dub_audio, dub_words = dub_for_export(ed, clip, cuts_abs, dub_tmp)
+        if dub_words:
+            words_abs = dub_words
         words_rel = [(max(w[0] - clip.start, 0), w[1] - clip.start, w[2]) for w in words_abs]
         cuts_rel = [[a - sec_start, b - sec_start] for a, b in cuts_abs]
 
@@ -390,6 +394,12 @@ def export(clip_id: str) -> None:
             cover = st.path(clip.cover["key"])
 
         broll = _broll_files(ed, cuts_abs, clip, trial, ws.id)
+        emojis = []
+        if ed.get("emoji_on") and ed.get("emojis"):
+            for e in ed["emojis"]:
+                t = _remap_rel(float(e["t"]), clip, cuts_abs)
+                if t is not None:
+                    emojis.append({"t": t, "e": str(e["e"]), "dur": 1.3})
 
         out_rel = f"exports/{ws.id}/{p.id}/{clip.id}.mp4"
         out = st.path(out_rel)
@@ -399,8 +409,10 @@ def export(clip_id: str) -> None:
                           hook=(ed.get("hook_text") or clip.hook) if ed.get("show_hook", True) else "",
                           watermark=f"Made with {get_settings().app_name}" if plan.watermark else "",
                           caption_overrides=ed.get("style") or {}, keywords=ed.get("keywords") or [],
-                          cuts=cuts_rel, cover=cover, brand=brand, broll=broll)
+                          cuts=cuts_rel, cover=cover, brand=brand, broll=broll, emojis=emojis,
+                          dub_audio=dub_audio, orig_gain=0.0 if ((clip.ai or {}).get("dub") or {}).get("mode") == "replace" else 0.12)
         render_clip(section, rel_a, rel_b, words_rel, tmp_out, opts, progress=lambda x, s="": prog(0.3 + x * 0.6, s))
+        shutil.rmtree(dub_tmp, ignore_errors=True)
         if opts.plan_out:
             clip.ai = {**(clip.ai or {}), "reframe": opts.plan_out}
         tmp_out.replace(out)
@@ -420,6 +432,19 @@ def export(clip_id: str) -> None:
             db.commit()
     finally:
         db.close()
+
+
+def _remap_rel(t_rel: float, clip: Clip, cuts_abs: list) -> float | None:
+    """Clip-relative time -> time in the rendered (cut) clip; None if that moment was cut out."""
+    from .engine.edit import kept_segments
+
+    segs = kept_segments(clip.start, clip.end, cuts_abs) if cuts_abs else [(clip.start, clip.end)]
+    t, acc = clip.start + t_rel, 0.0
+    for a, b in segs:
+        if a <= t <= b:
+            return acc + t - a
+        acc += b - a
+    return None
 
 
 def _broll_files(ed: dict, cuts_abs: list, clip: Clip, trial: bool, ws: str) -> list[dict]:
@@ -457,6 +482,197 @@ def _broll_files(ed: dict, cuts_abs: list, clip: Clip, trial: bool, ws: str) -> 
                 continue
         out.append({"t": t, "dur": float(b.get("dur", 2.5)), "file": dst})
     return out
+
+
+# ------------------------------------------------------------------ DUB (AI voice translation)
+def dub(clip_id: str) -> None:
+    """Translate + voice the clip in another language. Result: clip.ai["dub"] {status, lang, key, words, ...}."""
+    from .engine import dub as dubber
+    from .providers.ai import LANG_NAMES, translate_lines
+
+    db = SessionLocal()
+    clip = None
+    try:
+        clip = db.get(Clip, clip_id)
+        if not clip:
+            return
+        p = clip.project
+        ws = db.get(Workspace, p.workspace_id)
+        trial = plan_of(ws).id == "trial"
+        cfg = dict((clip.ai or {}).get("dub") or {})
+        lang, voice, mode = cfg.get("lang", "hi"), cfg.get("voice", ""), cfg.get("mode", "duck")
+        ed = clip.edits or {}
+        if ed.get("captions") and not ed.get("caption_lang"):
+            src = [(float(w[0]), float(w[1]), str(w[2])) for w in ed["captions"]]
+        else:
+            src = project_words(db, p)
+        words = [(w[0] - clip.start, w[1] - clip.start, w[2]) for w in words_in(src, clip.start, clip.end)]
+        lines = dubber.sentences(words)
+        if not lines:
+            raise UserFacingError("No speech in this clip to dub.")
+        texts = [t for _, _, t in lines]
+        if llm_available():
+            translated = registry.llm_call("dub_translate", lambda: translate_lines(texts, lang), trial=trial, ws=ws.id,
+                                           chars=sum(map(len, texts)))
+        elif "mock" in get_settings().chain("tts_providers"):
+            translated = texts  # offline demo: re-voice in the original language
+        else:
+            raise UserFacingError("Dubbing needs the AI translator (set GROQ_API_KEY).")
+        provider = registry.tts_for(lang)
+        if provider is None:
+            raise UserFacingError(f"No voice is configured for {LANG_NAMES.get(lang, lang)}.")
+        tmp = work_dir("dub", clip.id)
+        if cfg.get("clone") and hasattr(provider, "clone"):
+            voice = _cloned_voice(db, p, clip, provider, tmp, trial, ws.id) or voice
+        chars = sum(map(len, translated))
+
+        def synth(text: str, out: Path) -> Path:
+            res, _ = registry.run_chain("tts_providers", "synth", lambda pr: pr.synth(text, lang, voice, out)
+                                        if pr.name == provider.name else None, trial=trial, ws=ws.id,
+                                        ctx={"chars": len(text)})
+            return res
+
+        track, dub_words, report = dubber.fit_lines([(a, b, t) for (a, b, _), t in zip(lines, translated)],
+                                                    clip.end - clip.start, synth, tmp)
+        key = f"dubs/{ws.id}/{clip.id}_{lang}.m4a"
+        dst = get_storage().path(key)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        media.run(["ffmpeg", "-y", "-v", "error", "-i", str(track), "-c:a", "aac", "-b:a", "128k", str(dst)])
+        shutil.rmtree(tmp, ignore_errors=True)
+        clip = db.get(Clip, clip_id)
+        clip.edits = {**(clip.edits or {}), "dub_on": True, "dub_lang": lang}
+        clip.ai = {**(clip.ai or {}), "dub": {
+            **cfg, "status": "done", "lang": lang, "voice": voice, "provider": provider.name, "key": key,
+            "start": clip.start, "end": clip.end, "words": [[w[0] + clip.start, w[1] + clip.start, w[2]] for w in dub_words],
+            "lines": [{"t": a, "src": s_, "text": t} for (a, _, s_), t in zip(lines, translated)], "report": report,
+            "chars": chars}}
+        if clip.export_status == "done":
+            clip.export_status = "outdated"
+        db.commit()
+        notify([p.user_id], "dub_ready", f"🗣️ Dub ready ({LANG_NAMES.get(lang, lang)})", clip.title[:120], f"/clips/{clip.id}?tab=dub")
+    except Exception as e:
+        log.exception("dub failed")
+        db.rollback()
+        clip = db.get(Clip, clip_id)
+        if clip:
+            d = dict((clip.ai or {}).get("dub") or {})
+            d.update(status="failed", error=_friendly(e, "Dubbing failed. Please try again."))
+            clip.ai = {**(clip.ai or {}), "dub": d}
+            db.commit()
+    finally:
+        db.close()
+
+
+def _cloned_voice(db, p: Project, clip: Clip, provider, tmp: Path, trial: bool, ws: str) -> str:
+    """Clone the speaker's voice once per project (ElevenLabs instant clone from ~45 s of the clip area)."""
+    from . import store
+
+    key = f"voice_clone:{p.id}"
+    hit = store.get(key, {})
+    if hit.get("voice_id"):
+        return hit["voice_id"]
+    src, start = _section_for(p, clip, 360, trial, ws)
+    a = max(clip.start - start, 0)
+    sample = media.extract_audio(src, tmp / "sample.mp3", a, a + min(60, max(clip.end - clip.start, 20)))
+    vid = provider.clone(sample, f"{p.title[:40]} speaker")
+    store.put(key, {"voice_id": vid})
+    return vid
+
+
+def dub_for_export(ed: dict, clip: Clip, cuts_abs: list, tmp: Path) -> tuple[Path | None, list[Word] | None]:
+    """(voice track cut like the clip, dubbed caption words abs) if the clip's dub is on and still matches."""
+    from .engine import dub as dubber
+    from .engine.edit import kept_segments
+
+    d = (clip.ai or {}).get("dub") or {}
+    if not ed.get("dub_on") or d.get("status") != "done" or not d.get("key"):
+        return None, None
+    if abs(d.get("start", -1) - clip.start) > 0.05 or abs(d.get("end", -1) - clip.end) > 0.05:
+        return None, None  # clip was trimmed after dubbing: needs a re-dub
+    path = get_storage().path(d["key"])
+    if not path.exists():
+        return None, None
+    words = [(float(w[0]), float(w[1]), str(w[2])) for w in d.get("words", [])]
+    if cuts_abs:
+        keep = [(a - clip.start, b - clip.start) for a, b in kept_segments(clip.start, clip.end, cuts_abs)]
+        path = dubber.cut_track(path, keep, tmp / "dub_cut.m4a")
+    return path, words
+
+
+# ------------------------------------------------------------------ PUBLISH (auto-posting)
+def publish(post_id: str) -> None:
+    """Post a scheduled clip through its connected account. Exports first if needed; on failure the
+    team gets the usual post-kit reminder so nothing is missed."""
+    from .config import get_settings as _gs
+    from .crypto import seal, unseal
+    from .models import Connection, Member, ScheduledPost
+    from .providers.publish import FOR_PLATFORM, PUBLISHERS
+    from .serializers import media_url
+
+    db = SessionLocal()
+    sp = None
+    try:
+        sp = db.get(ScheduledPost, post_id)
+        if not sp or sp.status in ("posted", "skipped"):
+            return
+        conn = db.get(Connection, sp.connection_id) if sp.connection_id else None
+        if not conn:
+            raise UserFacingError("The connected account was removed.")
+        clip = db.get(Clip, sp.clip_id)
+        sp.publish_status, sp.publish_error = "publishing", ""
+        db.commit()
+        if clip.export_status != "done" or not clip.output_key or not get_storage().exists(clip.output_key):
+            db.close()
+            export(clip.id)  # render now (same worker), then continue
+            db = SessionLocal()
+            sp, clip, conn = db.get(ScheduledPost, post_id), db.get(Clip, sp.clip_id), db.get(Connection, sp.connection_id)
+            if clip.export_status != "done":
+                raise UserFacingError(f"Export failed: {clip.export_error or 'unknown error'}")
+        meta = dict(conn.meta or {})
+        pub = PUBLISHERS[meta.get("via") or FOR_PLATFORM.get(conn.platform, conn.platform)]
+        tokens = unseal(conn.token_enc)
+        if conn.expires_at:
+            exp = conn.expires_at if conn.expires_at.tzinfo else conn.expires_at.replace(tzinfo=timezone.utc)
+            if exp < datetime.now(timezone.utc) + timedelta(minutes=5):
+                new = pub.refresh(tokens)
+                if not new:
+                    conn.status, conn.error = "expired", "Please reconnect this account."
+                    db.commit()
+                    raise UserFacingError(f"{conn.account_name}: login expired, reconnect it.")
+                tokens = new
+                conn.token_enc = seal(tokens)
+                if new.get("expires_in"):
+                    conn.expires_at = datetime.now(timezone.utc) + timedelta(seconds=int(new["expires_in"]))
+                db.commit()
+        video = get_storage().path(clip.output_key)
+        public_url = _gs().public_base_url.rstrip("/") + media_url(clip.output_key)
+        caption = (sp.caption or clip.caption_text or "").strip()
+        tags = " ".join(h for h in (clip.hashtags or []) if h not in caption)
+        caption = f"{caption}\n\n{tags}".strip() if tags else caption
+        res = pub.publish(tokens, {**meta, "platform": conn.platform}, video, public_url, caption, sp.title or clip.title)
+        sp.status, sp.publish_status, sp.post_url = "posted", "published", res.url or sp.post_url
+        if clip.status != "posted":
+            clip.status = "posted"
+        if res.url:
+            clip.stats = {**(clip.stats or {}), "url": (clip.stats or {}).get("url") or res.url, "platform": conn.platform}
+        db.commit()
+        users = [m.user_id for m in db.scalars(select(Member).where(Member.workspace_id == sp.workspace_id))]
+        notify(users, "published", f"✅ Posted on {conn.platform.title()}", clip.title[:120], res.url or f"/post/{sp.id}")
+    except Exception as e:
+        log.exception("publish failed")
+        db.rollback()
+        sp = db.get(ScheduledPost, post_id)
+        if sp:
+            from .models import Member
+
+            sp.publish_status, sp.publish_error = "failed", _friendly(e, "Publishing failed.")[:500]
+            sp.status = "reminded"
+            db.commit()
+            users = [m.user_id for m in db.scalars(select(Member).where(Member.workspace_id == sp.workspace_id))]
+            notify(users, "publish_failed", f"⚠️ Couldn't auto-post on {sp.platform.title()}", sp.publish_error[:200],
+                   f"/post/{sp.id}", email=True, cta="Post it manually")
+    finally:
+        db.close()
 
 
 # ------------------------------------------------------------------ PREVIEW (YouTube clips)

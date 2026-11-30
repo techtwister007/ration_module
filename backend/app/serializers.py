@@ -33,6 +33,10 @@ def clip_out(c: Clip) -> dict:
         c.export_status = "none"  # expired by retention; can be exported again
     ed = dict(c.edits or {})
     stage = ed.pop("_stage", "")
+    dub = dict((c.ai or {}).get("dub") or {})
+    if dub.get("key"):
+        dub["url"] = media_url(dub.pop("key"))
+        dub["stale"] = abs(dub.get("start", c.start) - c.start) > 0.05 or abs(dub.get("end", c.end) - c.end) > 0.05
     expires = None
     if c.export_status == "done" and c.exported_at:
         ex = c.exported_at if c.exported_at.tzinfo else c.exported_at.replace(tzinfo=timezone.utc)
@@ -50,8 +54,8 @@ def clip_out(c: Clip) -> dict:
         "export_stage": stage, "export_expires_at": expires,
         "video_url": media_url(c.output_key) if c.export_status == "done" else "",
         "thumb_url": media_url(c.thumb_key) if c.thumb_key else "",
-        "preview_status": c.preview_status, "stats": c.stats or {},
-        "ai": {k: v for k, v in (c.ai or {}).items() if k != "director"},  # director preview is large
+        "preview_status": c.preview_status, "stats": c.stats or {}, "dub": dub,
+        "ai": {k: v for k, v in (c.ai or {}).items() if k not in ("director", "dub")},  # large / exposed as "dub"
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
     }
 
@@ -104,7 +108,8 @@ def comment_out(c: Comment) -> dict:
 def post_out(sp: ScheduledPost, clip: Clip | None = None) -> dict:
     out = {"id": sp.id, "clip_id": sp.clip_id, "client_id": sp.client_id, "platform": sp.platform,
            "at": (sp.at if sp.at.tzinfo else sp.at.replace(tzinfo=timezone.utc)).isoformat(),
-           "caption": sp.caption, "status": sp.status, "post_url": sp.post_url}
+           "caption": sp.caption, "status": sp.status, "post_url": sp.post_url, "auto": bool(sp.connection_id),
+           "publish_status": sp.publish_status or "", "publish_error": sp.publish_error or ""}
     if clip is not None:
         out["clip"] = {"id": clip.id, "title": clip.title, "thumb_url": media_url(clip.thumb_key) if clip.thumb_key
                        else "", "cover_url": media_url((clip.cover or {}).get("key", "")),

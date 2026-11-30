@@ -155,6 +155,9 @@ class Track:
         return self.frames.get(i)
 
 
+OFF_CAMERA = -1  # active speaker value: a voice with no face on screen
+
+
 @dataclass
 class Scan:
     fps: float
@@ -165,6 +168,9 @@ class Scan:
     cuts: list[int]          # frame indexes where a new shot starts
     energy: np.ndarray       # audio RMS per frame (0..1), zeros if no audio
     detector: str = ""
+    turns: list = field(default_factory=list)          # diarization: [Turn(t0, t1, speaker)] (clip-relative)
+    voice_to_track: dict = field(default_factory=dict)  # speaker -> track id (missing = off camera)
+    stats: dict = field(default_factory=dict)           # filled by plan(): voices, linked, off_camera seconds
 
     def t(self, i: int) -> float:
         return i / self.fps
@@ -235,7 +241,8 @@ def _face_patches(gray: np.ndarray, f: Face) -> tuple[np.ndarray | None, np.ndar
     return mouth, eyes
 
 
-def scan(video: Path, start: float, end: float, fps: float = 6.0, height: int = 360, detector=None) -> Scan:
+def scan(video: Path, start: float, end: float, fps: float = 6.0, height: int | None = None, detector=None,
+         diarize: bool = True) -> Scan:
     import cv2
 
     from . import media
@@ -243,6 +250,8 @@ def scan(video: Path, start: float, end: float, fps: float = 6.0, height: int = 
     info = media.probe(video)
     dur = max(end - start, 0.1)
     det = detector or get_detector()
+    # 540p keeps faces of people far from the camera (wide podcast shots, panels) detectable
+    height = height or (540 if info["height"] >= 720 else max(info["height"], 240))
     tracks: list[Track] = []
     cuts = [0]
     prev_hist = None
@@ -256,7 +265,7 @@ def scan(video: Path, start: float, end: float, fps: float = 6.0, height: int = 
             for tr in tracks:
                 tr.last_patch = None  # new shot: don't compare mouths across it
         prev_hist = hist
-        faces = [f for f in det(frame) if f.w > 0.025]
+        faces = [f for f in det(frame) if f.w > 0.014]
         # greedy association to existing tracks by centre distance (relative to face size)
         free = list(tracks)
         for f in sorted(faces, key=lambda f: -f.w * f.h):
@@ -289,8 +298,44 @@ def scan(video: Path, start: float, end: float, fps: float = 6.0, height: int = 
     if info["has_audio"] and n:
         e = energy_curve(video, start, dur, 1 / fps)
         energy[: min(n, len(e))] = e[:n]
-    return Scan(fps=fps, n=n, width=info["width"], height=info["height"], tracks=tracks, cuts=cuts,
-                energy=energy, detector=getattr(det, "name", ""))
+    sc = Scan(fps=fps, n=n, width=info["width"], height=info["height"], tracks=tracks, cuts=cuts,
+              energy=energy, detector=getattr(det, "name", ""))
+    if diarize and info["has_audio"] and n and energy.any():
+        from .diarize import diarize as run_diarize
+
+        sc.turns = run_diarize(video, start, dur)
+        sc.voice_to_track = link_voices(sc)
+    return sc
+
+
+def link_voices(sc: Scan) -> dict[int, int]:
+    """Match each voice to the face whose mouth moves during that voice's turns (and not others')."""
+    from .diarize import speaker_at
+
+    speakers = sorted({t.speaker for t in sc.turns})
+    if len(speakers) < 2 or not sc.tracks:
+        return {}
+    per_frame = [speaker_at(sc.turns, i / sc.fps) for i in range(sc.n)]
+    scores: list[tuple[float, int, int]] = []
+    for s in speakers:
+        mine = [i for i, v in enumerate(per_frame) if v == s]
+        other = [i for i, v in enumerate(per_frame) if v is not None and v != s]
+        for tr in sc.tracks:
+            on = [tr.motion[i] for i in mine if i in tr.motion]
+            off = [tr.motion[i] for i in other if i in tr.motion]
+            visible = sum(1 for i in mine if i in tr.frames) / max(len(mine), 1)
+            if visible < 0.3 or len(on) < 3:
+                continue
+            gain = float(np.mean(on)) - (float(np.mean(off)) if off else 0.0)
+            scores.append((gain / (float(np.mean(on)) + 1e-6), s, tr.id))  # relative: works for big and small faces
+    out: dict[int, int] = {}
+    used: set[int] = set()
+    for sc_, s, tid in sorted(scores, reverse=True):
+        if sc_ < 0.15 or s in out or tid in used:  # mouth must clearly move more during this voice
+            continue
+        out[s] = tid
+        used.add(tid)
+    return out
 
 
 # ------------------------------------------------------------------ plan
@@ -330,10 +375,13 @@ def _smooth(a: np.ndarray, k: int) -> np.ndarray:
 
 
 def active_speakers(sc: Scan, min_hold: float = 1.6, margin: float = 1.35) -> list[int | None]:
-    """Track id of the person talking, per frame (None = nobody visible)."""
+    """Track id of the person talking, per frame (None = nobody visible, OFF_CAMERA = voice without a face).
+    Uses the diarized voices when they could be linked to faces, else the visual mouth-motion heuristic."""
     n, fps = sc.n, sc.fps
     if not sc.tracks or n == 0:
         return [None] * n
+    if sc.voice_to_track:
+        return _audio_speakers(sc)
     k = max(int(fps * 0.8), 1)
     score = {}
     for tr in sc.tracks:
@@ -356,6 +404,38 @@ def active_speakers(sc: Scan, min_hold: float = 1.6, margin: float = 1.35) -> li
             cur, since = best, i
         elif best != cur and (i - since) >= fps * min_hold and score[best][i] > score[cur][i] * margin:
             cur, since = best, i
+        out.append(cur)
+    return out
+
+
+def _audio_speakers(sc: Scan, min_hold: float = 1.0) -> list[int | None]:
+    from .diarize import speaker_at
+
+    n, fps = sc.n, sc.fps
+    raw: list[int | None] = []
+    for i in range(n):
+        v = speaker_at(sc.turns, i / fps)
+        if v is None:
+            raw.append(None)  # pause: keep whoever spoke last
+            continue
+        tid = sc.voice_to_track.get(v)
+        if tid is None:
+            raw.append(OFF_CAMERA)
+        else:
+            tr = next(t for t in sc.tracks if t.id == tid)
+            raw.append(tid if any(j in tr.frames for j in range(max(0, i - int(fps)), min(n, i + int(fps)))) else OFF_CAMERA)
+    out: list[int | None] = []
+    cur, since = None, 0
+    for i, v in enumerate(raw):
+        if v is None:
+            out.append(cur)
+            continue
+        if cur is None or (v != cur and i - since >= fps * min_hold):
+            cur, since = v, i
+        elif v != cur:  # too soon after the last cut: look ahead, switch only if the new voice keeps talking
+            ahead = raw[i:i + int(fps * min_hold)]
+            if ahead.count(v) >= len(ahead) * 0.8:
+                cur, since = v, i
         out.append(cur)
     return out
 
@@ -399,6 +479,9 @@ def plan(sc: Scan, crop_frac: float, mode: str = "auto") -> list[Segment]:
     if n == 0 or not sc.tracks:
         return [Segment(0, max(end, 0.1), "fit" if mode == "auto" and n else "crop", xs=[0.5] * max(n, 1))]
     spk = active_speakers(sc)
+    sc.stats = {"voices": len({t.speaker for t in sc.turns}), "voices_linked": len(sc.voice_to_track),
+                "off_camera": round(sum(1 for v in spk if v == OFF_CAMERA) / fps, 1),
+                "speaker_source": "voice+face" if sc.voice_to_track else "face"}
     by_id = {t.id: t for t in sc.tracks}
     half = crop_frac / 2
 
@@ -408,11 +491,18 @@ def plan(sc: Scan, crop_frac: float, mode: str = "auto") -> list[Segment]:
     switches = np.zeros(n)
     for i in range(1, n):
         talking = sc.energy[i] > 0.15 if sc.energy.any() else False  # no sound -> nobody is "trading lines"
-        switches[i] = 1.0 if talking and spk[i] is not None and spk[i - 1] is not None and spk[i] != spk[i - 1] else 0.0
+        on_screen = spk[i] not in (None, OFF_CAMERA) and spk[i - 1] not in (None, OFF_CAMERA)
+        switches[i] = 1.0 if talking and on_screen and spk[i] != spk[i - 1] else 0.0
     for i in range(n):
         vis = [t for t in sc.tracks if i in t.frames]
         if not vis:
             labels.append("fit" if mode == "auto" else "crop")
+            continue
+        if spk[i] == OFF_CAMERA and mode == "auto":
+            # someone off screen is talking: a wide shot of the room instead of a random face
+            fs_ = [t.frames[i] for t in vis]
+            span = max(f.x + f.w for f in fs_) - min(f.x for f in fs_)
+            labels.append("crop" if span < crop_frac * 0.9 else "fit")
             continue
         if mode == "auto" and len(vis) >= 2:
             a, b = sorted(vis, key=lambda t: -t.frames[i].w)[:2]
@@ -456,7 +546,10 @@ def plan(sc: Scan, crop_frac: float, mode: str = "auto") -> list[Segment]:
             sid = spk[i]
             vis = [t for t in sc.tracks if i in t.frames]
             target = None
-            if sid is not None and sid in by_id:
+            if sid == OFF_CAMERA and vis:  # listener reaction / group framing while an off-screen voice talks
+                fs_ = [t.frames[i] for t in vis]
+                target = (min(f.x for f in fs_) + max(f.x + f.w for f in fs_)) / 2
+            elif sid is not None and sid in by_id:
                 f = by_id[sid].frames.get(i) or by_id[sid].frames.get(by_id[sid].last_i)
                 # nearest known position of this person
                 if i not in by_id[sid].frames:

@@ -51,7 +51,7 @@ def run_job(job: Job) -> None:
 
     try:
         fn = {"analyze": pipeline.analyze, "export": pipeline.export, "preview": pipeline.preview,
-              "repurpose": pipeline.repurpose}.get(job.kind)
+              "repurpose": pipeline.repurpose, "dub": pipeline.dub, "publish": pipeline.publish}.get(job.kind)
         if fn:
             fn(job.ref_id)
         _finish(job.id, "done")
@@ -123,6 +123,11 @@ def run_reminders() -> int:
         now = datetime.now(timezone.utc)
         due = db.scalars(select(ScheduledPost).where(ScheduledPost.status == "planned", ScheduledPost.at <= now)).all()
         for sp in due:
+            if sp.connection_id:  # auto-post: publish job (falls back to a reminder if it fails)
+                sp.status, sp.publish_status = "reminded", "queued"
+                db.add(Job(kind="publish", ref_id=sp.id))
+                sent += 1
+                continue
             clip = db.get(Clip, sp.clip_id)
             users = [m.user_id for m in db.scalars(select(Member).where(Member.workspace_id == sp.workspace_id))]
             notify(users, "post_due", f"⏰ Time to post on {sp.platform.title()}",

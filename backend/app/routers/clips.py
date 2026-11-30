@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api", tags=["clips"])
 
 RENDER_KEYS = {"template", "aspect", "layout", "show_hook", "hook_text", "captions", "style", "cuts",
                "remove_fillers", "aggressive_fillers", "remove_silences", "silence_gap", "keywords", "brand",
-               "progress_bar", "cover_in_video", "caption_lang", "broll"}
+               "progress_bar", "cover_in_video", "caption_lang", "broll", "emoji_on", "emojis", "dub_lang", "dub_on"}
 STATUSES = ("draft", "review", "changes", "approved", "scheduled", "posted")
 
 
@@ -142,6 +142,9 @@ def patch_clip(cid: str, body: ClipPatch, ctx: Ctx = Depends(get_ctx)):
                       "options": [{k2: str(o.get(k2, ""))[:600] for k2 in ("id", "url", "thumb", "provider", "credit")}
                                   for o in (x.get("options") or [])[:6]]}
                      for x in v[:6] if x.get("pick")]
+            if k == "emojis" and v is not None:
+                v = [{"t": round(float(x["t"]), 2), "e": str(x["e"])[:8], "word": str(x.get("word", ""))[:30]}
+                     for x in v[:20] if x.get("e")]
             if k == "cuts" and v is not None:
                 v = [[round(float(a), 3), round(float(b), 3)] for a, b in v][:500]
             if ed.get(k) != v:
@@ -526,3 +529,69 @@ def director_preview(cid: str, ctx: Ctx = Depends(get_ctx)):
     c.ai = {**(c.ai or {}), "director": out}
     ctx.db.commit()
     return out
+
+
+# ------------------------------------------------------------------ animated emoji
+@router.post("/clips/{cid}/emojis/suggest")
+def emojis_suggest(cid: str, ctx: Ctx = Depends(get_ctx)):
+    """Place emoji on emotional/concrete words (AI when available, keyword list otherwise) and switch them on."""
+    from ..engine import emoji as emo
+
+    c = own_clip(ctx, cid)
+    words = [(w[0] - c.start, w[1] - c.start, w[2]) for w in words_in(project_words(ctx.db, c.project), c.start, c.end)]
+    if (c.edits or {}).get("captions"):
+        words = [(float(w[0]) - c.start, float(w[1]) - c.start, str(w[2])) for w in c.edits["captions"]
+                 if c.start <= float(w[0]) < c.end]
+    dur = c.end - c.start
+    items = []
+    if llm_available():
+        try:
+            items = registry.llm_call("emojis", lambda: emo.plan_emojis_llm(words, dur),
+                                      trial=plan_of(ctx.ws).id == "trial", ws=ctx.ws.id, chars=sum(len(w[2]) + 6 for w in words))
+        except Exception:
+            items = []
+    if not items:
+        items = emo.plan_emojis(words, dur)
+    c.edits = {**(c.edits or {}), "emojis": items, "emoji_on": True}
+    if c.export_status == "done":
+        c.export_status = "outdated"
+    ctx.db.commit()
+    return {"emojis": items, "clip": clip_out(c)}
+
+
+# ------------------------------------------------------------------ AI dubbing
+@router.get("/dub/voices")
+def dub_voices(lang: str = "hi", ctx: Ctx = Depends(get_ctx)):
+    """Voices for a target language from the first provider that speaks it (+ whether cloning is possible)."""
+    p = registry.tts_for(lang)
+    if p is None:
+        return {"provider": "", "voices": [], "clone": False, "translate": llm_available()}
+    try:
+        voices = p.voices(lang)
+    except Exception:
+        voices = []
+    return {"provider": p.name, "voices": voices, "clone": hasattr(p, "clone"),
+            "translate": llm_available() or "mock" in [x.name for x in registry.providers("tts_providers")]}
+
+
+class DubIn(BaseModel):
+    lang: str = Field(min_length=2, max_length=16)
+    voice: str = Field(default="", max_length=80)
+    mode: str = Field(default="duck", pattern="^(duck|replace)$")
+    clone: bool = False
+
+
+@router.post("/clips/{cid}/dub")
+def start_dub(cid: str, body: DubIn, ctx: Ctx = Depends(get_ctx)):
+    c = own_clip(ctx, cid)
+    if plan_of(ctx.ws).id == "trial":
+        raise HTTPException(402, detail={"code": "upgrade", "message": "AI dubbing is available on paid plans."})
+    if registry.tts_for(body.lang) is None:
+        raise HTTPException(503, "No dubbing voice is configured for this language.")
+    if c.end - c.start > 300:
+        raise HTTPException(422, "Dubbing works on clips up to 5 minutes.")
+    c.ai = {**(c.ai or {}), "dub": {"status": "running", "lang": body.lang, "voice": body.voice,
+                                    "mode": body.mode, "clone": body.clone}}
+    ctx.db.commit()
+    enqueue(ctx.db, "dub", c.id)
+    return {"clip": clip_out(c)}

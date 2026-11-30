@@ -27,10 +27,11 @@ interface Payload {
   fillers: Word[]; strong_fillers: Word[]; silences: [number, number][]; cuts: [number, number][]; comments: CommentT[]; ai: boolean; plan: string;
 }
 interface Draft { start: number; end: number; title: string; caption_text: string; edits: ClipEdits }
-type Tool = "captions" | "cut" | "trim" | "layout" | "broll" | "hook" | "cover" | "brand" | "post";
+type Tool = "captions" | "cut" | "trim" | "layout" | "broll" | "dub" | "hook" | "cover" | "brand" | "post";
 const TOOLS: { id: Tool; label: string; icon: typeof Subtitles }[] = [
   { id: "captions", label: "Captions", icon: Subtitles }, { id: "cut", label: "Cut", icon: Scissors }, { id: "trim", label: "Trim", icon: TextT },
-  { id: "layout", label: "Layout", icon: Crop }, { id: "broll", label: "B-roll", icon: FilmSlate }, { id: "hook", label: "Hook", icon: TextAa }, { id: "cover", label: "Cover", icon: ImageIcon },
+  { id: "layout", label: "Layout", icon: Crop }, { id: "broll", label: "B-roll", icon: FilmSlate },
+  { id: "dub", label: "Dub", icon: Translate }, { id: "hook", label: "Hook", icon: TextAa }, { id: "cover", label: "Cover", icon: ImageIcon },
   { id: "brand", label: "Brand", icon: Palette }, { id: "post", label: "Post", icon: ChatCircleDots },
 ];
 const ASPECT: Record<string, number> = { "9:16": 9 / 16, "1:1": 1, "4:5": 4 / 5, "16:9": 16 / 9 };
@@ -61,7 +62,7 @@ export default function ClipEditor() {
     queryFn: () => api<Payload>(`/api/clips/${id}`),
     refetchInterval: (qq) => {
       const c = qq.state.data?.clip;
-      return c && (["queued", "rendering"].includes(c.export_status) || c.preview_status === "queued") ? 2500 : false;
+      return c && (["queued", "rendering"].includes(c.export_status) || c.preview_status === "queued" || c.dub?.status === "running") ? 2500 : false;
     },
   });
   const data = q.data;
@@ -84,6 +85,14 @@ export default function ClipEditor() {
         api(`/api/clips/${id}/preview`, { method: "POST" }).then(() => qc.invalidateQueries({ queryKey: ["clip", id] })).catch(() => undefined);
     }
   }, [data, draft, id, qc]);
+
+  // server-side jobs (dubbing) flip edit flags: pull them into the local draft when they finish
+  const dubDone = data?.clip.dub?.status === "done" ? `${data.clip.dub.lang}-${data.clip.dub.url}` : "";
+  useEffect(() => {
+    if (!dubDone || !data) return;
+    setDraft((d) => (d ? { ...d, edits: { ...d.edits, dub_on: data.clip.edits.dub_on, dub_lang: data.clip.edits.dub_lang } } : d));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dubDone]);
 
   const save = useMutation({
     mutationFn: (d: Draft) => api<Payload>(`/api/clips/${id}`, { method: "PATCH", json: d }),
@@ -311,10 +320,11 @@ function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord, clo
   clock.current = { t, playing, toggle, seekRel };
   const abs = draft.start + t;
   const aspect = ASPECT[draft.edits.aspect ?? "9:16"];
+  const dubOn = !!(draft.edits.dub_on && clip.dub?.status === "done" && clip.dub.url && !clip.dub.stale);
   const words = useMemo(() => {
-    const src = draft.edits.captions?.length ? draft.edits.captions : data.words;
+    const src = dubOn && clip.dub?.words ? clip.dub.words : draft.edits.captions?.length ? draft.edits.captions : data.words;
     return src.filter((w) => w[1] > draft.start && w[0] < draft.end);
-  }, [data.words, draft]);
+  }, [data.words, draft, dubOn, clip.dub?.words]);
   const shown = useMemo(() => words.filter((w) => !cuts.some(([a, b]) => w[0] >= a - 0.01 && w[1] <= b + 0.01)).map((w) => [w[0] - draft.start, w[1] - draft.start, w[2]] as Word), [words, cuts, draft.start]);
   const style = (draft.edits.style ?? {}) as Partial<Template>;
   const tpl = template ? { ...template, ...style } : undefined;
@@ -383,12 +393,14 @@ function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord, clo
           {fit && <VideoBg src={preview!.url} />}
           {/* one player element for every layout (switching layouts mid-clip never remounts it) */}
           <div className={clsx("absolute inset-x-0 top-0 overflow-hidden", split ? "h-1/2" : "h-full")}>
-            <VideoPlayer ref={player} src={`${preview!.url}#t=${pStart}`} className="h-full w-full"
+            <VideoPlayer ref={player} src={`${preview!.url}#t=${pStart}`} className="h-full w-full" muted={dubOn}
               style={{ objectFit: fit ? "contain" : "cover", objectPosition: mainPos, transition: "object-position .25s linear",
                 ...(split && seg?.faces ? panelStyle(seg.faces[0], mainPos) : {}) }} />
           </div>
           {split && <div className="absolute inset-x-0 bottom-0 h-1/2 overflow-hidden border-t-2 border-black/60"><MirrorVideo player={player} src={preview!.url} pos={bottomPos} style={seg?.faces ? panelStyle(seg.faces[1], bottomPos) : undefined} /></div>}
           {broll && <BrollPreview item={broll} />}
+          {dubOn && <DubAudio url={clip.dub!.url!} t={t} playing={playing} />}
+          {dubOn && <span className="glass absolute right-2 top-2 rounded-full px-2 py-0.5 text-[10px] font-semibold">🗣️ Dub · {clip.dub!.lang?.toUpperCase()}</span>}
           {smart && (
             <span className="glass absolute left-2 top-2 flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold" data-testid="director-badge">
               {director.isFetching ? <><CircleNotch className="h-3 w-3 animate-spin" /> Finding faces…</>
@@ -397,7 +409,8 @@ function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord, clo
             </span>
           )}
           <CaptionOverlay words={shown} t={t} template={tpl && split ? { ...tpl, pos: 0.535 } : tpl} height={size.h} width={size.w} hook={hook} showHook={draft.edits.show_hook ?? true}
-            watermark={usage?.plan.watermark ? "Made with ClipKaro" : ""} />
+            watermark={usage?.plan.watermark ? "Made with ClipKaro" : ""}
+            emojis={draft.edits.emoji_on ? draft.edits.emojis : undefined} />
           {draft.edits.progress_bar?.on && <div className="absolute bottom-0 left-0 h-1.5" style={{ width: `${(t / Math.max(pEnd - pStart, 0.1)) * 100}%`, background: draft.edits.progress_bar.color }} />}
         </div>
       )}
@@ -423,6 +436,19 @@ function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord, clo
       </div>
     </div>
   );
+}
+
+/** Dubbed voice track, kept in sync with the (muted) video. */
+function DubAudio({ url, t, playing }: { url: string; t: number; playing: boolean }) {
+  const a = useRef<HTMLAudioElement>(null);
+  useEffect(() => {
+    const el = a.current;
+    if (!el) return;
+    if (Math.abs(el.currentTime - t) > 0.3) el.currentTime = t;
+    if (playing && el.paused) el.play().catch(() => undefined);
+    if (!playing && !el.paused) el.pause();
+  }, [t, playing]);
+  return <audio ref={a} src={url} preload="auto" />;
 }
 
 function BrollPreview({ item }: { item: BrollItem }) {
@@ -515,6 +541,7 @@ function ToolPanel({ tool, data, draft, cuts, update, edit, templates, cutMode, 
             {templates.map((tp) => <div key={tp.id} className="w-28 shrink-0 lg:w-auto"><TemplateSample template={tp} selected={(draft.edits.template ?? "karaoke") === tp.id} onClick={() => edit({ template: tp.id, style: null })} /></div>)}
           </div>
         </Section>
+        <EmojiSection data={data} draft={draft} edit={edit} onPayload={onPayload} />
         <Section title="Highlight color">
           <div className="flex gap-2">{SWATCHES.map((c) => <button key={c} aria-label={c} onClick={() => setStyle({ highlight: c })} className={clsx("h-8 w-8 rounded-full border-2", style.highlight === c ? "scale-110 border-brand" : "border-line")} style={{ background: c }} />)}</div>
         </Section>
@@ -592,6 +619,7 @@ function ToolPanel({ tool, data, draft, cuts, update, edit, templates, cutMode, 
               <div className="mb-1 font-semibold text-ink">Last export</div>
               {Object.entries(clip.ai.reframe.seconds).map(([k, v]) => <span key={k} className="mr-3">{k === "crop" ? "Speaker shots" : k === "split" ? "Split screen" : "Full frame"}: <b className="tabular">{v}s</b></span>)}
               {!!clip.ai.reframe.people && <span>· {clip.ai.reframe.people} {clip.ai.reframe.people === 1 ? "person" : "people"} tracked</span>}
+              {!!clip.ai.reframe.voices && <div className="mt-1">{clip.ai.reframe.voices} voices heard, {clip.ai.reframe.voices_linked ?? 0} matched to faces{clip.ai.reframe.off_camera ? ` · ${clip.ai.reframe.off_camera}s off-camera (wide shot)` : ""}</div>}
             </div>
           )}
         </Section>
@@ -599,6 +627,7 @@ function ToolPanel({ tool, data, draft, cuts, update, edit, templates, cutMode, 
     );
   }
   if (tool === "broll") return <BrollPanel data={data} draft={draft} edit={edit} onPayload={onPayload} />;
+  if (tool === "dub") return <DubPanel data={data} draft={draft} edit={edit} />;
   if (tool === "hook") {
     return (
       <div className="space-y-4">
@@ -633,6 +662,101 @@ function ToolPanel({ tool, data, draft, cuts, update, edit, templates, cutMode, 
       <PostPanel data={data} draft={draft} update={update} onSchedule={() => setSchedOpen(true)} />
       <ScheduleSheet clip={{ ...clip, caption_text: draft.caption_text }} open={schedOpen} onClose={() => setSchedOpen(false)} />
     </div>
+  );
+}
+
+const DUB_LANGS: [string, string][] = [["hi", "Hindi"], ["hinglish", "Hinglish"], ["en", "English"], ["ta", "Tamil"], ["te", "Telugu"],
+  ["bn", "Bengali"], ["mr", "Marathi"], ["gu", "Gujarati"], ["kn", "Kannada"], ["ml", "Malayalam"], ["pa", "Punjabi"], ["ur", "Urdu"],
+  ["es", "Spanish"], ["pt", "Portuguese"], ["fr", "French"], ["de", "German"], ["ar", "Arabic"], ["id", "Indonesian"]];
+
+function DubPanel({ data, draft, edit }: { data: Payload; draft: Draft; edit: (p: Partial<ClipEdits>) => void }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const dub = data.clip.dub ?? {};
+  const [lang, setLang] = useState(dub.lang ?? (data.project.language === "hi" ? "en" : "hi"));
+  const [voice, setVoice] = useState(dub.voice ?? "");
+  const [mode, setMode] = useState<"duck" | "replace">(dub.mode ?? "duck");
+  const [clone, setClone] = useState(!!dub.clone);
+  const voices = useQuery({ queryKey: ["dub-voices", lang], queryFn: () => api<{ provider: string; voices: { id: string; name: string; gender: string }[]; clone: boolean; translate: boolean }>(`/api/dub/voices?lang=${lang}`) });
+  const start = useMutation({
+    mutationFn: () => api(`/api/clips/${data.clip.id}/dub`, { method: "POST", json: { lang, voice, mode, clone } }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["clip", data.clip.id] }),
+    onError: (e) => toast((e as Error).message, "error"),
+  });
+  const running = dub.status === "running" || start.isPending;
+  const v = voices.data;
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-ink-2">Translate and re-voice this clip with AI — reach Hindi, Tamil, Telugu or global audiences. Captions switch to the new language.</p>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="text-xs text-ink-3">Language
+          <Select value={lang} onChange={(e) => { setLang(e.target.value); setVoice(""); }} className="mt-1" aria-label="Dub language">
+            {DUB_LANGS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </Select>
+        </label>
+        <label className="text-xs text-ink-3">Voice
+          <Select value={voice} onChange={(e) => setVoice(e.target.value)} className="mt-1" aria-label="Dub voice" disabled={!v?.voices.length}>
+            <option value="">Auto</option>
+            {v?.voices.map((x) => <option key={x.id} value={x.id}>{x.name}{x.gender ? ` · ${x.gender}` : ""}</option>)}
+          </Select>
+        </label>
+      </div>
+      <Segmented value={mode} onChange={setMode} options={[{ value: "duck", label: "Voice-over (keep music)" }, { value: "replace", label: "Replace audio" }]} />
+      {v?.clone && <Switch checked={clone} onChange={setClone} label="Use my own voice" hint="Clones the speaker's voice from this video (ElevenLabs)" />}
+      {v && !v.provider && <p className="text-xs text-amber-600 dark:text-amber-300">No voice is configured for this language yet.</p>}
+      {v && v.provider && !v.translate && <p className="text-xs text-amber-600 dark:text-amber-300">Dubbing needs the AI translator (GROQ_API_KEY).</p>}
+      <Button className="w-full" loading={running} disabled={!v?.provider} onClick={() => start.mutate()}>
+        <Translate className="h-4 w-4" /> {running ? "Dubbing…" : dub.status === "done" ? "Dub again" : "Dub this clip"}
+      </Button>
+      {dub.status === "failed" && <p className="text-sm text-red-500">{dub.error}</p>}
+      {dub.status === "done" && (
+        <div className="space-y-3" data-testid="dub-result">
+          {dub.stale && <p className="text-xs text-amber-600 dark:text-amber-300">You trimmed the clip after dubbing — dub again to match.</p>}
+          <Switch checked={!!draft.edits.dub_on} onChange={(on) => edit({ dub_on: on })} label={`Use ${DUB_LANGS.find(([k]) => k === dub.lang)?.[1] ?? dub.lang} dub`} hint={`Voice by ${dub.provider}${dub.mode === "replace" ? " · original audio removed" : " · original audio quietly underneath"}`} />
+          <div className="max-h-56 space-y-1.5 overflow-y-auto">
+            {dub.lines?.map((l, i) => (
+              <div key={i} className="rounded-xl bg-surface-2 p-2 text-sm">
+                <div className="text-[11px] text-ink-3"><span className="tabular">{fmtTime(l.t)}</span> · {l.src}</div>
+                <div className="font-medium">{l.text}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EmojiSection({ data, draft, edit, onPayload }: { data: Payload; draft: Draft; edit: (p: Partial<ClipEdits>) => void; onPayload: (p: Payload) => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const list = draft.edits.emojis ?? [];
+  const suggest = async () => {
+    setBusy(true);
+    try {
+      await api(`/api/clips/${data.clip.id}/emojis/suggest`, { method: "POST" });
+      onPayload(await api<Payload>(`/api/clips/${data.clip.id}`));
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Section title="Animated emoji" right={draft.edits.emoji_on ? <button onClick={suggest} className="text-xs font-semibold text-brand">{busy ? "…" : "Re-suggest"}</button> : null}>
+      <Switch checked={!!draft.edits.emoji_on} onChange={(v) => (v && !list.length ? suggest() : edit({ emoji_on: v }))}
+        label="Pop-in emoji" hint="AI adds an emoji on words with emotion — 🔥 💰 🤯" />
+      {draft.edits.emoji_on && list.length > 0 && (
+        <div className="flex flex-wrap gap-1.5" data-testid="emoji-list">
+          {list.map((x, i) => (
+            <span key={`${x.t}-${i}`} className="inline-flex items-center gap-1 rounded-full bg-surface-2 py-0.5 pl-2 pr-1 text-sm">
+              <span>{x.e}</span><span className="tabular text-[11px] text-ink-3">{fmtTime(x.t)}</span>{x.word && <span className="text-xs text-ink-2">{x.word}</span>}
+              <button aria-label="Remove emoji" onClick={() => edit({ emojis: list.filter((_, j) => j !== i) })} className="rounded-full px-1 text-ink-3 hover:bg-surface-3">×</button>
+            </span>
+          ))}
+        </div>
+      )}
+    </Section>
   );
 }
 

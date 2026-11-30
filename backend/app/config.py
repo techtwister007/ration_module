@@ -30,7 +30,9 @@ class Settings(BaseSettings):
     transcribers: str = "groq"            # groq, sarvam, mock
     clip_pickers: str = "llm,heuristic"   # llm, heuristic
     face_detectors: str = "yunet,mediapipe,haar"  # reframing; first one that loads wins
+    diarizers: str = "pyannote,local"     # who speaks when; pyannote only if installed + HF_TOKEN
     broll_providers: str = "pexels"       # pexels, mock
+    tts_providers: str = "sarvam,elevenlabs,openai,edge"  # dubbing voices, first that speaks the language
 
     # ---- credentials (all optional; missing key => provider skipped) ----
     youtube_api_key: str = ""
@@ -38,6 +40,10 @@ class Settings(BaseSettings):
     sieve_api_key: str = ""
     sarvam_api_key: str = ""
     pexels_api_key: str = ""              # free stock b-roll (pexels.com/api)
+    elevenlabs_api_key: str = ""          # dubbing: most natural voices + voice cloning
+    openai_tts_key: str = ""              # dubbing: any OpenAI-compatible /audio/speech
+    openai_tts_url: str = "https://api.openai.com/v1"
+    openai_tts_model: str = "gpt-4o-mini-tts"
 
     # LLM via any OpenAI-compatible endpoint (Groq, OpenAI, Gemini, OpenRouter...)
     llm_base_url: str = "https://api.groq.com/openai/v1"
@@ -71,6 +77,18 @@ class Settings(BaseSettings):
     razorpay_key_secret: str = ""
 
     google_client_id: str = ""            # enables "Continue with Google"
+    google_client_secret: str = ""        # + YouTube auto-posting (OAuth)
+
+    # auto-posting: each platform's developer app (all optional)
+    meta_app_id: str = ""                 # Instagram Reels + Facebook Page videos
+    meta_app_secret: str = ""
+    tiktok_client_key: str = ""
+    tiktok_client_secret: str = ""
+    linkedin_client_id: str = ""
+    linkedin_client_secret: str = ""
+    x_client_id: str = ""
+    x_client_secret: str = ""
+    postiz_url: str = ""                  # self-hosted Postiz public API, e.g. https://postiz.me.com/api/public/v1
 
     # email (Resend — free tier 3k/month). Empty key = emails are logged (dev)
     resend_api_key: str = ""

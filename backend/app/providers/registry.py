@@ -11,6 +11,7 @@ from ..engine import media
 from ..models import ProviderCall
 from .ai import GroqWhisper, HeuristicPicker, LLMPicker, MockTranscriber, SarvamSTT
 from .broll import MockBroll, Pexels
+from .tts import EdgeTTS, ElevenLabsTTS, MockTTS, OpenAITTS, SarvamTTS
 from .base import Meta, ProviderFailed, ProviderUnavailable, TranscriptResult
 from .youtube import SieveSource, YouTubeDataAPI, YtDlp
 
@@ -60,6 +61,8 @@ _REGISTRY: dict[str, dict[str, Callable[[], Any]]] = {
     "transcribers": {"groq": GroqWhisper, "sarvam": SarvamSTT, "mock": MockTranscriber},
     "clip_pickers": {"llm": LLMPicker, "heuristic": HeuristicPicker},
     "broll_providers": {"pexels": Pexels, "mock": MockBroll},
+    "tts_providers": {"sarvam": SarvamTTS, "elevenlabs": ElevenLabsTTS, "openai": OpenAITTS, "edge": EdgeTTS,
+                      "mock": MockTTS},
 }
 
 # rough $ cost estimates, used for dashboards and the free-tier kill switch
@@ -68,6 +71,9 @@ COST = {
     ("transcribers", "sarvam"): lambda r, ctx: ctx.get("audio_s", 0) / 3600 * 0.36,
     ("clip_pickers", "llm"): lambda r, ctx: ctx.get("chars", 0) / 4 / 1e6 * 0.8 + 0.001,
     ("video_sources", "sieve"): lambda r, ctx: _file_gb(r) * 0.10,
+    ("tts_providers", "sarvam"): lambda r, ctx: ctx.get("chars", 0) / 10000 * 0.18,
+    ("tts_providers", "elevenlabs"): lambda r, ctx: ctx.get("chars", 0) / 1000 * 0.18,
+    ("tts_providers", "openai"): lambda r, ctx: ctx.get("chars", 0) / 1e6 * 15,
 }
 
 
@@ -160,3 +166,11 @@ def llm_call(op: str, fn: Callable[[], Any], *, trial: bool = False, ws: str = "
         raise
     _record("llm", "llm", op, True, int((time.time() - t0) * 1000), chars / 4 / 1e6 * 0.8 + 0.0005, trial, "", ws)
     return res
+
+
+def tts_for(lang: str):
+    """First configured, available TTS provider that speaks `lang` (None if none)."""
+    for p in providers("tts_providers"):
+        if p.available() and p.supports(lang):
+            return p
+    return None

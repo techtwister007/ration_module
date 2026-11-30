@@ -36,6 +36,7 @@ class PostIn(BaseModel):
     platforms: list[str] = Field(min_length=1, max_length=9)
     at: datetime
     caption: str = Field(default="", max_length=2200)
+    auto: bool = True  # publish automatically where an account is connected
 
 
 class PostPatch(BaseModel):
@@ -89,7 +90,13 @@ def schedule(body: PostIn, ctx: Ctx = Depends(get_ctx)):
     out = []
     for pl in body.platforms:
         sp = ScheduledPost(workspace_id=ctx.ws.id, client_id=c.project.client_id, clip_id=c.id, platform=pl,
-                           at=_aware(body.at), caption=body.caption or c.caption_text, created_by=ctx.user.id)
+                           at=_aware(body.at), caption=body.caption or c.caption_text, created_by=ctx.user.id,
+                           title=c.title)
+        if body.auto:
+            from .social import pick_connection
+
+            conn = pick_connection(ctx.db, ctx.ws.id, pl, c.project.client_id)
+            sp.connection_id = conn.id if conn else None
         ctx.db.add(sp)
         out.append(sp)
     if c.status in ("draft", "approved", "review", "changes"):

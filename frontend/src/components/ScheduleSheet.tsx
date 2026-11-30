@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { enablePush, pushState } from "../lib/push";
 import { BrandIcon, PLATFORMS, platformName } from "./BrandIcon";
+import { connectionFor, useConnections } from "./Connections";
 import { Button, Input, Sheet, Textarea, useToast } from "./ui";
 
 const BEST: Record<string, string[]> = { instagram: ["12:00", "19:00", "21:00"], youtube: ["17:00", "20:00"], tiktok: ["19:00", "22:00"], linkedin: ["09:00", "12:30"], x: ["09:00", "18:00"], facebook: ["13:00", "20:00"] };
@@ -15,7 +16,9 @@ function localInput(d: Date) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-export function ScheduleSheet({ clip, open, onClose, defaultAt }: { clip: { id: string; title: string; caption_text: string; hashtags: string[] }; open: boolean; onClose: () => void; defaultAt?: Date }) {
+export function ScheduleSheet({ clip, open, onClose, defaultAt }: { clip: { id: string; title: string; caption_text: string; hashtags: string[]; client_id?: string | null }; open: boolean; onClose: () => void; defaultAt?: Date }) {
+  const conns = useConnections();
+  const { clientId } = useAuth();
   const { user } = useAuth();
   const qc = useQueryClient();
   const toast = useToast();
@@ -66,8 +69,10 @@ export function ScheduleSheet({ clip, open, onClose, defaultAt }: { clip: { id: 
         <div className="grid grid-cols-5 gap-2">
           {PLATFORMS.slice(0, 9).map((p) => {
             const on = plats.includes(p);
+            const auto = connectionFor(conns.data?.connections, p, clip.client_id ?? clientId);
             return (
-              <button key={p} onClick={() => setPlats(on ? plats.filter((x) => x !== p) : [...plats, p])} className={clsx("flex flex-col items-center gap-1 rounded-2xl p-1.5 transition active:scale-95", on ? "bg-brand/10" : "opacity-50 grayscale")}>
+              <button key={p} onClick={() => setPlats(on ? plats.filter((x) => x !== p) : [...plats, p])} className={clsx("relative flex flex-col items-center gap-1 rounded-2xl p-1.5 transition active:scale-95", on ? "bg-brand/10" : "opacity-50 grayscale")}>
+                {auto && <span className="absolute right-0.5 top-0.5 rounded-full bg-emerald-500 px-1 text-[8px] font-bold text-white" title={`Auto-posts to ${auto.account_name}`}>AUTO</span>}
                 <BrandIcon id={p} size={36} />
                 <span className="text-[10px] text-ink-2">{platformName(p)}</span>
               </button>
@@ -90,7 +95,16 @@ export function ScheduleSheet({ clip, open, onClose, defaultAt }: { clip: { id: 
           </div>
           <Textarea rows={5} value={caption} onChange={(e) => setCaption(e.target.value)} />
         </div>
-        <p className="text-xs text-ink-3">At post time you'll get a notification with a ready-to-post kit: the video, caption copied, one tap to share.</p>
+        {(() => {
+          const autos = plats.filter((p) => connectionFor(conns.data?.connections, p, clip.client_id ?? clientId));
+          const manual = plats.filter((p) => !autos.includes(p));
+          return (
+            <div className="space-y-1 text-xs text-ink-3" data-testid="schedule-mode">
+              {autos.length > 0 && <p><b className="text-emerald-600 dark:text-emerald-400">Posts automatically</b> on {autos.map(platformName).join(", ")} at that time.</p>}
+              {manual.length > 0 && <p>{autos.length ? "For " + manual.map(platformName).join(", ") + ", y" : "Y"}ou'll get a notification with a ready-to-post kit: the video, caption copied, one tap to share. <a href="/account#connections" className="font-semibold text-brand">Connect accounts</a> to auto-post.</p>}
+            </div>
+          );
+        })()}
       </div>
     </Sheet>
   );

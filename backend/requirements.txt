@@ -11,3 +11,4 @@ opencv-python-headless>=4.10,<5
 numpy>=1.26
 psycopg[binary]>=3.2
 pywebpush>=2.0
+cryptography>=42

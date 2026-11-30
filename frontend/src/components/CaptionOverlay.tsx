@@ -37,6 +37,7 @@ export function CaptionOverlay({
   hook,
   showHook,
   watermark,
+  emojis,
 }: {
   words: Word[]; // relative to clip start
   t: number; // seconds relative to clip start
@@ -46,6 +47,7 @@ export function CaptionOverlay({
   hook?: string;
   showHook?: boolean;
   watermark?: string;
+  emojis?: { t: number; e: string }[];
 }) {
   const pages = useMemo(() => pageWords(words, Math.max(1, template?.words ?? 3)), [words, template?.words]);
   if (!template || !height) return null;
@@ -118,6 +120,16 @@ export function CaptionOverlay({
           })}
         </div>
       )}
+      {(() => {
+        const em = emojis?.find((x) => t >= x.t && t < x.t + 1.3);
+        if (!em || template.hidden) return null;
+        const size = Math.min(width, height) * 0.2;
+        return (
+          <div className="absolute inset-x-0 flex justify-center" style={{ bottom: `calc(${(1 - template.pos) * 100}% + ${fs * 2.5}px)` }}>
+            <span key={em.t} className="emoji-pop leading-none" style={{ fontSize: size * 0.82 }}>{em.e}</span>
+          </div>
+        );
+      })()}
       {watermark && (
         <div className="absolute bottom-[3%] right-[4%] font-semibold text-white/40" style={{ fontSize: fs * 0.45 }}>
           {watermark}

@@ -17,7 +17,8 @@ export interface ClipEdits {
   captions?: Word[] | null; style?: Record<string, unknown> | null; cuts?: [number, number][]; remove_fillers?: boolean;
   aggressive_fillers?: boolean; remove_silences?: boolean; silence_gap?: number; keywords?: string[]; brand?: boolean;
   progress_bar?: { on: boolean; color: string } | null; cover_in_video?: boolean; caption_lang?: string;
-  broll?: BrollItem[];
+  broll?: BrollItem[]; emoji_on?: boolean; emojis?: { t: number; e: string; word?: string }[];
+  dub_lang?: string; dub_on?: boolean;
 }
 export type ClipStatus = "draft" | "review" | "changes" | "approved" | "scheduled" | "posted";
 export interface Clip {
@@ -27,12 +28,18 @@ export interface Clip {
   export_status: "none" | "queued" | "rendering" | "done" | "failed" | "outdated"; export_progress: number;
   export_error: string; export_stage: string; export_expires_at: string | null; video_url: string; thumb_url: string;
   preview_status: string; updated_at: string | null; project_title?: string; client_id?: string | null; video_id?: string;
-  ai?: ClipAI; stats?: ClipStats;
+  ai?: ClipAI; stats?: ClipStats; dub?: ClipDub;
+}
+export interface ClipDub {
+  status?: "running" | "done" | "failed"; lang?: string; voice?: string; mode?: "duck" | "replace"; clone?: boolean;
+  provider?: string; url?: string; words?: Word[]; lines?: { t: number; src: string; text: string }[]; error?: string;
+  stale?: boolean; report?: { t: number; speed: number; overflow: number }[];
 }
 export interface ClipAI {
   score?: number; hook?: number; standalone?: number; payoff?: number; emotion?: number; share?: number;
   audience?: number; energy?: number; text?: number; tags?: string[]; verdict?: string;
-  reframe?: { segments: { t0: number; t1: number; kind: string }[]; seconds: Record<string, number>; people?: number; detector?: string };
+  reframe?: { segments: { t0: number; t1: number; kind: string }[]; seconds: Record<string, number>; people?: number; detector?: string;
+    voices?: number; voices_linked?: number; off_camera?: number; speaker_source?: string };
 }
 export interface ClipStats {
   views?: number; likes?: number; comments?: number; url?: string; platform?: string; source?: string; fetched_at?: string;
@@ -71,6 +78,7 @@ export interface CommentT { id: string; clip_id: string; author: string; is_clie
 export interface PostT {
   id: string; clip_id: string; client_id: string | null; platform: string; at: string; caption: string;
   status: "planned" | "reminded" | "posted" | "skipped"; post_url: string;
+  auto?: boolean; publish_status?: "" | "queued" | "publishing" | "published" | "failed"; publish_error?: string;
   clip?: { id: string; title: string; thumb_url: string; cover_url: string; video_url: string; duration: number; project_id: string; hashtags: string[] };
 }
 export interface NotificationT { id: string; kind: string; title: string; body: string; link: string; read: boolean; created_at: string; }

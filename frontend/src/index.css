@@ -326,3 +326,8 @@ input[type="range"] {
 /* caption "bounce" template (mirrors the ASS \t scale animation) */
 @keyframes cap-bounce { from { transform: scale(1.35); } to { transform: scale(1); } }
 .cap-bounce { animation: cap-bounce 0.11s ease-out; }
+
+/* animated emoji captions (mirrors the export: pop to 115%, settle, gentle float) */
+@keyframes emoji-pop { 0% { transform: scale(0.05); } 60% { transform: scale(1.15); } 100% { transform: scale(1); } }
+@keyframes emoji-float { 0%, 100% { translate: 0 0; } 50% { translate: 0 -6px; } }
+.emoji-pop { display: inline-block; animation: emoji-pop 0.25s ease-out, emoji-float 1.2s ease-in-out 0.25s infinite; }

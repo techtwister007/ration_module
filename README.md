@@ -27,7 +27,7 @@ Render engine output (cover frame, brand logo, filler cut, keyword colors, CTA e
   - Options: clip length, "find moments about…", genre, language (Hindi/Hinglish + 15), timeframe, caption style, aspect ratio, remove fillers.
 - **Finding clips without downloading the video:** YouTube captions are tried first. If there are none, the audio is transcribed with Groq Whisper.
   - An AI model then picks the clips. Each gets a **viral score, reason, hook, title, caption, hashtags and highlight keywords**.
-- **Mobile editor:** full-screen preview, a word timeline and a tool dock: **Captions · Cut · Trim · Layout · B-roll · Hook · Cover · Brand · Post**. Undo/redo and autosave.
+- **Mobile editor:** full-screen preview, a word timeline and a tool dock: **Captions · Cut · Trim · Layout · B-roll · Dub · Hook · Cover · Brand · Post**. Undo/redo and autosave.
   - **Captions:** 12 templates, color, size, position, words per line, edit text, **translate** to 15+ languages or Hinglish.
   - **Cut:** remove **filler words** (um/uh, plus verbal habits like "matlab"/"basically"), **tighten pauses**, or **tap words to cut them**. The preview skips the removed parts live.
   - **Layout:** AI director (speaker cuts, smooth follow, auto split/fit), follow speaker, center, fit with blur, **split screen** for 2 speakers. Aspect 9:16, 1:1, 4:5 or 16:9.
@@ -68,6 +68,27 @@ Render engine output (cover frame, brand logo, filler cut, keyword colors, CTA e
 - **Caption styles:** 12 now. New: *Highlight* (coloured marker behind the active word), *Bounce*, *Punch* (one big word), *Typewriter*. The live preview mirrors each animation.
 - **Results page:** views per posted clip, typed in or **auto-fetched for YouTube links**. It shows total/average views, **score accuracy** (rank correlation of AI score vs views) and average views by AI tag. This data feeds the learning loop.
 - `bench/eval_picks.py` measures picks against real "most replayed" data on your own links (v1 vs v2 with the heatmap hidden vs v2 full).
+
+### v5: speaker detection, dubbing, auto-posting, emoji
+- **Speaker detection v2 (audio + video):**
+  - **Who speaks when** comes from the audio. A local, free voice-fingerprint clusterer separates 1–4 voices. Optionally the much stronger pyannote is used (`pip install pyannote.audio` + `HF_TOKEN`).
+  - Each voice is **linked to the face** whose mouth moves during that voice's turns.
+  - A voice with no face is an **off-camera speaker** (an interviewer behind the camera, a caller). The director shows a wide/group shot instead of the wrong person.
+  - **Small faces:** scanning now runs at 540p with a smaller minimum face size, so people far from the camera (panels, wide podcast shots) are found.
+  - The layout panel reports voices heard, voices matched to faces, and off-camera seconds.
+- **AI dubbing:**
+  - The clip is split into lines, translated by the LLM, and **each line is voiced and fitted into the original speaker's timing**: up to 1.6× faster when a language runs long, never slower than 0.9×.
+  - **Voice-over** keeps the original audio quietly underneath; **Replace** removes it.
+  - **Captions switch to the dubbed language** and filler cuts are applied to the dub too.
+  - Voices: Sarvam (Indian languages), ElevenLabs (plus **"use my own voice"** cloning), any OpenAI-compatible TTS, or Edge (free, unofficial).
+  - The editor previews the dub in sync with the video. Paid plans only.
+- **Auto-posting:**
+  - Connect accounts under Account → **Connected accounts**: **YouTube Shorts, Instagram Reels, Facebook Pages, TikTok, LinkedIn, X**, all via OAuth. Tokens are encrypted at rest and refreshed automatically.
+  - Alternatively paste a **Postiz** key to post through every network Postiz supports.
+  - Scheduling shows **AUTO** on connected platforms. At post time the worker exports the clip if needed and publishes it. It then marks the post and clip as posted and saves the link for Results.
+  - If publishing fails, the team gets the usual post-kit reminder plus an email. The post kit also has **Publish now**.
+  - Agencies: a client's clips only ever go out from that client's own accounts.
+- **Animated emoji captions:** the AI (or a keyword list in English/Hindi/Hinglish) places an emoji on emotional or concrete words. Each one pops in and floats above the caption, rendered in full colour (Noto Color Emoji → PNG → ffmpeg). You can toggle them or remove them one by one, and the preview mirrors the export.
 
 ### Tablet & desktop (power users and agencies)
 - **Responsive shell:** bottom nav on phones, an **icon rail on tablets**, and a full sidebar on desktop. The sidebar collapses, and the editor collapses it automatically to gain space. Pages widen up to 1600px on large screens.
@@ -135,11 +156,12 @@ YouTube blocks most cloud/datacenter IPs ("confirm you're not a bot").
 
 ## Testing
 ```bash
-cd backend && python -m pytest -q                       # 28 tests, offline (API, quotas, render, agency, AI tools, scoring, director, b-roll)
+cd backend && python -m pytest -q                       # 36 tests, offline (API, quotas, render, agency, AI tools, scoring, director, diarization, dubbing, auto-posting, emoji)
 ./scripts/demo.sh &                                     # then, with Playwright available:
 node e2e/journeys.cjs /tmp/shots data/demo/sample.mp4        # 15 journeys: creator (phone), agency (desktop), client portal, owner
 node e2e/journeys-large.cjs /tmp/shots data/demo/sample.mp4  # 12 journeys: agency power user at 1440/1920, creator on iPad portrait + landscape
 node e2e/journeys-v4.cjs /tmp/shots http://localhost:8000   # score breakdown, AI director, b-roll, captions, results (use a demo video with people in it)
+node e2e/journeys-v5.cjs /tmp/shots http://localhost:8000   # animated emoji, AI dubbing, connected accounts, auto-posting
 python bench/benchmark.py --links my_links.txt --sources ytdlp --captions ytdlp --transcribe groq   # compare providers on real links
 python bench/eval_picks.py --links my_links.txt --n 5                                            # clip-picking quality vs YouTube "most replayed"
 ```
@@ -156,6 +178,8 @@ These are env vars, or can be changed **live** in Admin → Providers:
 | `CLIP_PICKERS` | `llm` (any OpenAI-compatible endpoint), `heuristic` |
 | `FACE_DETECTORS` | `yunet`, `mediapipe` (optional package), `haar` |
 | `BROLL_PROVIDERS` | `pexels` (`PEXELS_API_KEY`, free), `mock` |
+| `TTS_PROVIDERS` | `sarvam`, `elevenlabs`, `openai`, `edge`, `mock` |
+| `DIARIZERS` | `pyannote` (optional), `local` |
 | `LLM_MODEL`, `GROQ_STT_MODEL` | comma lists with automatic fallback when a model is retired |
 
 ## Architecture
@@ -175,9 +199,10 @@ Storage: local disk (data/) · SQLite (or Postgres via DATABASE_URL)
 
 ## Known limitations
 - **Not tested against live services:** Groq, YouTube API, Resend, Razorpay, Google sign-in, Sarvam, Sieve and web push delivery were only tested against mocked responses. Validate each with real keys (the benchmark and the Admin → Providers page help).
-- **Auto-posting:** reminders + post kit + share sheet work today. Direct auto-publishing via platform APIs needs platform app approvals; plug in self-hosted Postiz or direct APIs later.
-- **AI director:** the speaker detector is visual (mouth movement + loudness). It is not a trained audio-visual model, so off-camera speakers and very small faces can confuse it; *Follow speaker*, *Split* and *Center* are manual overrides. It was tested on real two-person footage plus synthetic unit cases, not yet on a broad podcast set.
+- **AI director:** voices are separated from the audio and matched to faces. The local voice clusterer was only checked on synthetic voices (95–100% on 1–3 speakers); real podcasts with similar voices, crosstalk or music will be harder. Install pyannote for production-grade separation. *Follow speaker*, *Split* and *Center* remain manual overrides.
 - **Clip picking:** the gains are by design (judge, real viewer replays, learning loop) and haven't been measured on real videos yet. Run `bench/eval_picks.py` on 20–30 of your links to get numbers before making claims. The "most replayed" heatmap only exists on videos with enough views.
-- **Not built yet:** AI dubbing/voice translation, auto-publishing (see above), animated emoji captions, AI-generated (non-stock) B-roll.
+- **Auto-posting:** the adapters follow each platform's documented API but were tested only against mocks (no platform reachable from the build sandbox). Each platform needs your developer app. YouTube and TikTok keep posts private until your app passes their review/audit, and Instagram needs a Business/Creator account linked to a Page plus Meta app review for other users. LinkedIn (own profile) and X work without review.
+- **Dubbing:** no lip-sync (mouths don't match the new language), and background music isn't separated from the voice, so Voice-over keeps it at low volume and Replace drops it.
+- **Not built yet:** lip-sync, vocal/music separation, AI-generated (non-stock) B-roll.
 - **Infrastructure:** no DB migrations yet (Alembic recommended before production). Local disk storage; an S3/R2 adapter fits behind `storage.py`.
 - **Background music library:** not included, pending a properly licensed catalogue.

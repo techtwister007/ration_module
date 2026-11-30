@@ -208,6 +208,30 @@ class ScheduledPost(Base):
     status: Mapped[str] = mapped_column(String(16), default="planned")  # planned|reminded|posted|skipped
     post_url: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[str] = mapped_column(String(32), default="")
+    # auto-posting: publish through a connected account instead of a reminder
+    connection_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    publish_status: Mapped[str | None] = mapped_column(String(16), nullable=True, default="")  # queued|publishing|published|failed
+    publish_error: Mapped[str | None] = mapped_column(Text, nullable=True, default="")
+    title: Mapped[str | None] = mapped_column(String(300), nullable=True, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Connection(Base):
+    """A social account connected for auto-posting (tokens encrypted at rest)."""
+    __tablename__ = "connections"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    client_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)  # agency: per-client accounts
+    platform: Mapped[str] = mapped_column(String(24))  # youtube|instagram|facebook|tiktok|linkedin|x|postiz|mock
+    account_id: Mapped[str] = mapped_column(String(120), default="")
+    account_name: Mapped[str] = mapped_column(String(200), default="")
+    avatar: Mapped[str] = mapped_column(Text, default="")
+    token_enc: Mapped[str] = mapped_column(Text, default="")   # Fernet(json{access_token, refresh_token, ...})
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    meta: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)  # page ids, ig user id, postiz channel
+    status: Mapped[str] = mapped_column(String(16), default="ok")  # ok|expired|error
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(32), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
