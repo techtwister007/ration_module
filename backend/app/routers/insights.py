@@ -173,3 +173,66 @@ def bulk_patch(body: BulkPatch, ctx: Ctx = Depends(get_ctx)):
 
 
 _ = _aware
+
+
+# ------------------------------------------------------------------ performance: predicted score vs real views
+@router.get("/performance")
+def performance(client_id: str | None = None, ctx: Ctx = Depends(get_ctx)):
+    """Posted clips with their AI score and real results; shows whether the score predicts views."""
+    import numpy as np
+
+    clips = [c for c in ctx.db.scalars(_clips_q(ctx, client_id)).all()
+             if c.status == "posted" or (c.stats or {}).get("views") is not None]
+    posts = {p.clip_id: p for p in ctx.db.scalars(select(ScheduledPost).where(
+        ScheduledPost.workspace_id == ctx.ws.id, ScheduledPost.post_url != ""))}
+    rows = []
+    for c in clips:
+        st = dict(c.stats or {})
+        if not st.get("url") and c.id in posts:
+            st["url"], st["platform"] = posts[c.id].post_url, st.get("platform") or posts[c.id].platform
+        rows.append({"clip": clip_out(c), "stats": st})
+    measured = [(r["clip"]["score"], r["stats"]["views"]) for r in rows if r["stats"].get("views") is not None]
+    corr = None
+    if len(measured) >= 4:
+        s, v = np.array(measured, float).T
+        if s.std() > 0 and v.std() > 0:
+            # rank correlation: does a higher score mean more views?
+            corr = round(float(np.corrcoef(np.argsort(np.argsort(s)), np.argsort(np.argsort(v)))[0, 1]), 2)
+    views = [v for _, v in measured]
+    tags: dict[str, list[int]] = {}
+    for r in rows:
+        if r["stats"].get("views") is None:
+            continue
+        for t in (r["clip"]["ai"] or {}).get("tags", []):
+            tags.setdefault(t, []).append(r["stats"]["views"])
+    return {"rows": sorted(rows, key=lambda r: -(r["stats"].get("views") or -1)),
+            "summary": {"posted": len(rows), "measured": len(measured), "total_views": int(sum(views)),
+                        "avg_views": int(sum(views) / len(views)) if views else 0, "score_correlation": corr,
+                        "by_tag": {k: int(sum(v) / len(v)) for k, v in sorted(tags.items(), key=lambda x: -len(x[1]))}}}
+
+
+@router.post("/performance/refresh")
+def performance_refresh(ctx: Ctx = Depends(get_ctx)):
+    """Re-fetch public YouTube stats for every posted clip that has a YouTube link."""
+    from .clips import youtube_stats
+
+    n = 0
+    posts = {p.clip_id: p for p in ctx.db.scalars(select(ScheduledPost).where(
+        ScheduledPost.workspace_id == ctx.ws.id, ScheduledPost.post_url != ""))}
+    for c in ctx.db.scalars(_clips_q(ctx, None)).all():
+        st = dict(c.stats or {})
+        url = st.get("url") or (posts[c.id].post_url if c.id in posts else "")
+        if "youtu" not in (url or "") or st.get("source") == "manual":
+            continue
+        try:
+            yt = youtube_stats(url)
+        except Exception:
+            yt = None
+        if yt:
+            st.update(yt, url=url, platform="youtube", fetched_at=datetime.now(timezone.utc).isoformat())
+            c.stats = st
+            n += 1
+        if n >= 50:
+            break
+    ctx.db.commit()
+    return {"updated": n}

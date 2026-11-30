@@ -1,5 +1,5 @@
 import {
-  Bell, Buildings, CalendarDots, CaretUpDown, Check, Crown, DotsThreeOutline, DownloadSimple, FilmStrip, FolderSimple,
+  Bell, Buildings, CalendarDots, ChartLineUp, CaretUpDown, Check, Crown, DotsThreeOutline, DownloadSimple, FilmStrip, FolderSimple,
   House, Kanban, Keyboard, MagnifyingGlass, Moon, Palette, Plus, ShieldStar, SidebarSimple, Sparkle, Sun, User, UsersThree, X,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -26,6 +26,7 @@ const NAV: NavItem[] = [
   { to: "/board", label: "Board", icon: Kanban, team: true },
   { to: "/calendar", label: "Calendar", icon: CalendarDots },
   { to: "/exports", label: "My clips", icon: FilmStrip },
+  { to: "/results", label: "Results", icon: ChartLineUp },
   { to: "/brand", label: "Brand kits", icon: Palette },
   { to: "/clients", label: "Clients", icon: Buildings, team: true },
   { to: "/team", label: "Team", icon: UsersThree, team: true },

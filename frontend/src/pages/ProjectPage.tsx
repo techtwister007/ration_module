@@ -1,3 +1,4 @@
+import { AiTags, ScoreBreakdown } from "../components/AiScore";
 import {
   ArrowCounterClockwise, ArrowLeft, CheckSquare, Copy, DownloadSimple, FileArrowDown, FileText, FilmStrip, MagicWand,
   MagnifyingGlass, PaperPlaneTilt, PencilSimple, Play, Square, ThumbsDown, ThumbsUp, UploadSimple, WarningCircle,
@@ -243,11 +244,19 @@ function ClipCard({ clip, project, rank, selecting, selected, onSelect }: { clip
           </div>
           <h3 className="line-clamp-3 text-sm font-bold leading-snug sm:text-[15px]">{clip.title}</h3>
           <div className="mt-1 text-xs text-ink-3">{fmtTime(clip.start)} – {fmtTime(clip.end)}</div>
+          <AiTags clip={clip} className="mt-1.5" />
         </div>
-        {clip.reason && (
-          <button onClick={() => setOpen(!open)} className="text-left text-sm text-ink-2">
-            <span className={open ? "" : "line-clamp-2"}><MagicWand weight="fill" className="mr-1 inline h-3.5 w-3.5 text-brand" />{clip.reason}</span>
+        {(clip.reason || clip.ai?.verdict) && !open && (
+          <button onClick={() => setOpen(true)} className="text-left text-sm text-ink-2" aria-label="Why this clip">
+            <span className="line-clamp-2"><MagicWand weight="fill" className="mr-1 inline h-3.5 w-3.5 text-brand" />{clip.ai?.verdict || clip.reason}</span>
+            {clip.ai?.hook !== undefined && <span className="mt-0.5 block text-xs font-semibold text-brand">See score breakdown</span>}
           </button>
+        )}
+        {open && (
+          <div className="anim-rise depth rounded-2xl p-3">
+            <ScoreBreakdown clip={clip} />
+            <button onClick={() => setOpen(false)} className="mt-2 text-xs font-semibold text-ink-3">Hide</button>
+          </div>
         )}
         <div className="mt-auto space-y-2">
           <ExportBlock clip={clip} projectId={project.id} />

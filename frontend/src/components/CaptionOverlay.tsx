@@ -82,23 +82,32 @@ export function CaptionOverlay({
           style={{ bottom: `${(1 - template.pos) * 100}%`, columnGap: fs * 0.28 }}
         >
           {page.map((w, j) => {
-            const isActive = j === active && template.highlight !== template.color;
+            const anim = template.anim;
+            const isCur = j === active;
+            const isActive = isCur && (template.highlight !== template.color || anim === "bounce");
             const text = template.upper ? w[2].toUpperCase() : w[2];
+            const pageIdx = pages.indexOf(page!);
+            const color = isCur && anim === "bounce" && template.highlight === template.color
+              ? (template.alt && pageIdx % 3 === 2 ? template.alt : template.color)
+              : isActive ? template.highlight : template.color;
             return (
               <span
-                key={j}
+                key={anim === "bounce" && isCur ? `b${pageIdx}-${j}` : j}
+                className={isCur && anim === "bounce" ? "cap-bounce" : undefined}
                 style={{
+                  opacity: anim === "type" && j > active ? 0 : 1,
+                  borderRadius: anim === "box" && isCur ? fs * 0.18 : undefined,
                   fontSize: fs,
                   fontWeight: template.weight,
                   lineHeight: 1.15,
-                  color: isActive ? template.highlight : template.color,
+                  color,
                   textShadow: template.box
                     ? "none"
                     : [strokeShadow(template.outline, outline / 2), template.blur ? `0 0 ${template.blur * 2}px ${template.outline}` : ""]
                         .filter(Boolean)
                         .join(","),
-                  background: template.box ? `${template.box_color ?? "#000"}c0` : undefined,
-                  padding: template.box ? `0 ${fs * 0.15}px` : undefined,
+                  background: template.box ? `${template.box_color ?? "#000"}c0` : anim === "box" && isCur ? template.mark ?? "#7C3AED" : undefined,
+                  padding: template.box || anim === "box" ? `0 ${fs * 0.15}px` : undefined,
                   transform: isActive && template.anim === "pop" ? "scale(1.12)" : undefined,
                   display: "inline-block",
                 }}

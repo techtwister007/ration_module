@@ -1,3 +1,4 @@
+import { AiTags, ScoreBreakdown } from "./AiScore";
 import { ArrowSquareOut, CalendarPlus, CheckSquare, DownloadSimple, MagicWand, Square, UserCircle, X } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
@@ -101,7 +102,7 @@ export function ClipTable({ clips, project, sel, toggle, onOpen, active }: {
                     <div className="aspect-[9/16] w-10 shrink-0 overflow-hidden rounded-lg bg-black"><Thumb src={thumb(c)} className="h-full w-full object-cover" /></div>
                     <div className="min-w-0">
                       <div className="line-clamp-1 font-semibold">{c.title}</div>
-                      <div className="line-clamp-1 text-xs text-ink-3">{fmtTime(c.start)}–{fmtTime(c.end)} · {c.reason}</div>
+                      <div className="flex items-center gap-2 text-xs text-ink-3"><span className="shrink-0">{fmtTime(c.start)}–{fmtTime(c.end)}</span><AiTags clip={c} /></div>
                     </div>
                   </div>
                 </td>
@@ -277,7 +278,7 @@ function DrawerBody({ clip, project, onClose }: { clip: Clip; project: Project; 
           <Badge tone="brand">Score {(clip.score / 10).toFixed(1)}</Badge><Badge>{fmtDuration(clip.duration)}</Badge><Badge tone={STATUS[clip.status].tone}>{STATUS[clip.status].label}</Badge>
         </div>
         {clip.hook && <div><div className="text-xs font-semibold uppercase tracking-wide text-ink-3">Hook</div><p className="text-sm font-semibold">{clip.hook}</p></div>}
-        {clip.reason && <div><div className="text-xs font-semibold uppercase tracking-wide text-ink-3">Why this clip</div><p className="text-sm text-ink-2">{clip.reason}</p></div>}
+        {(clip.reason || clip.ai?.score) && <div><div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-ink-3">Why this clip</div><ScoreBreakdown clip={clip} /></div>}
         {clip.caption_text && <div><div className="text-xs font-semibold uppercase tracking-wide text-ink-3">Caption</div><p className="text-sm text-ink-2">{clip.caption_text} <span className="text-brand">{clip.hashtags.join(" ")}</span></p></div>}
         <ExportBlock clip={clip} projectId={project.id} full />
       </div>

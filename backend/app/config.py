@@ -29,12 +29,15 @@ class Settings(BaseSettings):
     video_sources: str = "ytdlp"          # ytdlp, sieve, mock
     transcribers: str = "groq"            # groq, sarvam, mock
     clip_pickers: str = "llm,heuristic"   # llm, heuristic
+    face_detectors: str = "yunet,mediapipe,haar"  # reframing; first one that loads wins
+    broll_providers: str = "pexels"       # pexels, mock
 
     # ---- credentials (all optional; missing key => provider skipped) ----
     youtube_api_key: str = ""
     groq_api_key: str = ""
     sieve_api_key: str = ""
     sarvam_api_key: str = ""
+    pexels_api_key: str = ""              # free stock b-roll (pexels.com/api)
 
     # LLM via any OpenAI-compatible endpoint (Groq, OpenAI, Gemini, OpenRouter...)
     llm_base_url: str = "https://api.groq.com/openai/v1"

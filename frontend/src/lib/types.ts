@@ -13,10 +13,11 @@ export interface User { id: string; email: string; name: string; is_admin: boole
 export interface WorkspaceLite { id: string; name: string; kind: "personal" | "team"; role: "owner" | "admin" | "editor"; plan: string; white_label: Record<string, string>; }
 
 export interface ClipEdits {
-  template?: string; aspect?: string; layout?: "auto" | "center" | "fit" | "split"; show_hook?: boolean; hook_text?: string;
+  template?: string; aspect?: string; layout?: "auto" | "track" | "center" | "fit" | "split"; show_hook?: boolean; hook_text?: string;
   captions?: Word[] | null; style?: Record<string, unknown> | null; cuts?: [number, number][]; remove_fillers?: boolean;
   aggressive_fillers?: boolean; remove_silences?: boolean; silence_gap?: number; keywords?: string[]; brand?: boolean;
   progress_bar?: { on: boolean; color: string } | null; cover_in_video?: boolean; caption_lang?: string;
+  broll?: BrollItem[];
 }
 export type ClipStatus = "draft" | "review" | "changes" | "approved" | "scheduled" | "posted";
 export interface Clip {
@@ -26,7 +27,20 @@ export interface Clip {
   export_status: "none" | "queued" | "rendering" | "done" | "failed" | "outdated"; export_progress: number;
   export_error: string; export_stage: string; export_expires_at: string | null; video_url: string; thumb_url: string;
   preview_status: string; updated_at: string | null; project_title?: string; client_id?: string | null; video_id?: string;
+  ai?: ClipAI; stats?: ClipStats;
 }
+export interface ClipAI {
+  score?: number; hook?: number; standalone?: number; payoff?: number; emotion?: number; share?: number;
+  audience?: number; energy?: number; text?: number; tags?: string[]; verdict?: string;
+  reframe?: { segments: { t0: number; t1: number; kind: string }[]; seconds: Record<string, number>; people?: number; detector?: string };
+}
+export interface ClipStats {
+  views?: number; likes?: number; comments?: number; url?: string; platform?: string; source?: string; fetched_at?: string;
+}
+export interface BrollOption { id: string; url: string; thumb: string; provider: string; credit: string }
+export interface BrollItem { t: number; dur: number; query: string; on: boolean; why?: string; pick: BrollOption; options: BrollOption[] }
+export interface DirectorSeg { t0: number; t1: number; kind: "crop" | "split" | "fit"; xs?: number[]; faces?: { cx: number; cy: number; w: number; h: number }[] }
+export interface Director { key: string; segments: DirectorSeg[]; crop_frac?: number; people?: number; detector?: string }
 export interface Project {
   id: string; source_type: "youtube" | "upload"; source_url: string; video_id: string; title: string; channel: string;
   thumbnail_url: string; duration_s: number; language: string; options: Record<string, unknown>;
@@ -40,7 +54,7 @@ export interface Repurpose {
 }
 export interface Template {
   id: string; name: string; font: string; weight: number; size: number; color: string; highlight: string; outline: string;
-  outline_w: number; shadow: number; upper: boolean; words: number; pos: number; anim: string; box: boolean;
+  outline_w: number; shadow: number; upper: boolean; words: number; pos: number; anim: string; box: boolean; mark?: string; alt?: string;
   box_color?: string; blur?: number; hidden?: boolean;
 }
 export interface YtPreview {

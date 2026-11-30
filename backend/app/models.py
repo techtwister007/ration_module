@@ -174,6 +174,10 @@ class Clip(Base):
     exported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     preview_status: Mapped[str] = mapped_column(String(16), default="none")  # none|queued|ready|failed
     liked: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # AI score breakdown: hook/standalone/payoff/emotion/share/audience/energy/text, tags, verdict
+    ai: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)
+    # performance after posting: {views, likes, comments, platform, url, source, fetched_at}
+    stats: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
@@ -213,6 +217,7 @@ class Transcript(Base):
     language: Mapped[str] = mapped_column(String(16), default="")
     source: Mapped[str] = mapped_column(String(32), default="")
     words: Mapped[list] = mapped_column(JSON, default=list)
+    signals: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)  # heatmap, energy
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

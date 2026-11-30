@@ -50,7 +50,8 @@ def clip_out(c: Clip) -> dict:
         "export_stage": stage, "export_expires_at": expires,
         "video_url": media_url(c.output_key) if c.export_status == "done" else "",
         "thumb_url": media_url(c.thumb_key) if c.thumb_key else "",
-        "preview_status": c.preview_status,
+        "preview_status": c.preview_status, "stats": c.stats or {},
+        "ai": {k: v for k, v in (c.ai or {}).items() if k != "director"},  # director preview is large
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
     }
 

@@ -38,6 +38,7 @@ class ClipSuggestion:
     hashtags: list[str] = field(default_factory=list)
     caption: str = ""
     keywords: list[str] = field(default_factory=list)
+    ai: dict = field(default_factory=dict)  # score breakdown (filled by scoring.py)
 
 
 class ProviderUnavailable(Exception):

@@ -27,10 +27,11 @@ Render engine output (cover frame, brand logo, filler cut, keyword colors, CTA e
   - Options: clip length, "find moments about…", genre, language (Hindi/Hinglish + 15), timeframe, caption style, aspect ratio, remove fillers.
 - **Finding clips without downloading the video:** YouTube captions are tried first. If there are none, the audio is transcribed with Groq Whisper.
   - An AI model then picks the clips. Each gets a **viral score, reason, hook, title, caption, hashtags and highlight keywords**.
-- **Mobile editor:** full-screen preview, a word timeline and a tool dock: **Captions · Cut · Trim · Layout · Hook · Cover · Brand · Post**. Undo/redo and autosave.
-  - **Captions:** 8 templates, color, size, position, words per line, edit text, **translate** to 15+ languages or Hinglish.
+- **Mobile editor:** full-screen preview, a word timeline and a tool dock: **Captions · Cut · Trim · Layout · B-roll · Hook · Cover · Brand · Post**. Undo/redo and autosave.
+  - **Captions:** 12 templates, color, size, position, words per line, edit text, **translate** to 15+ languages or Hinglish.
   - **Cut:** remove **filler words** (um/uh, plus verbal habits like "matlab"/"basically"), **tighten pauses**, or **tap words to cut them**. The preview skips the removed parts live.
-  - **Layout:** auto face-tracking, center, fit with blur, **split screen** for 2 speakers. Aspect 9:16, 1:1, 4:5 or 16:9.
+  - **Layout:** AI director (speaker cuts, smooth follow, auto split/fit), follow speaker, center, fit with blur, **split screen** for 2 speakers. Aspect 9:16, 1:1, 4:5 or 16:9.
+  - **B-roll:** AI stock cutaways (see v4 below).
   - **Hook:** title overlay plus AI hook ideas.
   - **Cover / thumbnail maker:** AI picks the best frames (face + sharpness). Five clickbait-style templates, AI cover text, stickers. Exports a 9:16 cover and a 16:9 YouTube thumbnail, and can be used as the video's first frame.
   - YouTube clips get a cheap 360p preview so the 9:16 preview matches the export.
@@ -49,6 +50,25 @@ Render engine output (cover frame, brand logo, filler cut, keyword colors, CTA e
   - data export and account deletion
   - NPS feedback
 
+### AI quality (v4): picking, reframing, extras
+- **Clip picking v2**, multi-signal:
+  - The first AI pass over-generates candidates. Windows around YouTube's **"Most replayed" peaks** (what real viewers rewatch, free via yt-dlp) are added to them.
+  - An **AI judge** rates every candidate on a rubric: *hook, makes sense alone, payoff, emotion, shareable*. It also **tightens the start and end** to the hook line and the payoff, and drops lead-in "so/um/and".
+  - The final score blends the judge with audience replays, **audio energy** (laughs, raised voices, applause) and pace/hook-word heuristics. **MMR** then keeps the set diverse, so you don't get 5 clips about the same point.
+  - **Learning loop:** clips the workspace 👍/approved/posted (or that got views) are passed to the judge as examples of this creator's taste, and 👎/sent-back clips as things to avoid.
+  - Every clip shows a **score breakdown** (bars + tags like *Most replayed*, *Strong hook*) on cards, the table drawer and the editor.
+- **AI director (reframing v2):**
+  - Faces: **YuNet** (OpenCV, ships in `backend/models`), then MediaPipe, then Haar. Faces are **tracked across frames**.
+  - **Active speaker** = whose mouth moves while there's sound (head turns are discounted), with hysteresis so the camera doesn't flicker.
+  - Per segment it **cuts** to the new speaker, **follows** smoothly with a dead zone and damped motion, switches to **split screen** when two people trade lines quickly (captions move to the seam), and to **fit + blur** when nobody is on screen (slides, screen recordings).
+  - Rendering uses ffmpeg `sendcmd`, so there's no keyframe limit.
+  - The editor **previews the real plan before export**: framing, split panels zoomed on each face, and an "AI director · 2 people" badge.
+  - Layouts: AI director (default), Follow speaker, Split, Fit, Center.
+- **AI B-roll:** the AI picks 2–4 moments and English stock queries, and Pexels supplies footage (free key). You can swap clips, search your own words, set length or toggle each one off. Cutaways fade in and out under the captions and are re-timed around cut fillers.
+- **Caption styles:** 12 now. New: *Highlight* (coloured marker behind the active word), *Bounce*, *Punch* (one big word), *Typewriter*. The live preview mirrors each animation.
+- **Results page:** views per posted clip, typed in or **auto-fetched for YouTube links**. It shows total/average views, **score accuracy** (rank correlation of AI score vs views) and average views by AI tag. This data feeds the learning loop.
+- `bench/eval_picks.py` measures picks against real "most replayed" data on your own links (v1 vs v2 with the heatmap hidden vs v2 full).
+
 ### Tablet & desktop (power users and agencies)
 - **Responsive shell:** bottom nav on phones, an **icon rail on tablets**, and a full sidebar on desktop. The sidebar collapses, and the editor collapses it automatically to gain space. Pages widen up to 1600px on large screens.
 - **⌘K / Ctrl+K command palette:** jump to any project, page, client or workspace, or run actions.
@@ -57,7 +77,7 @@ Render engine output (cover frame, brand logo, filler cut, keyword colors, CTA e
 - **Project table view:** score, status, assignee and export per row. Shift-click ranges and ⌘A select clips. A **bulk bar** handles export, status, assign, **bulk schedule** (spreads clips N per day at chosen times) and ZIP of the selection. A **preview drawer** shows a clip without leaving the list.
 - **Pro editor:**
   - 3 panes on large screens: **transcript** (click to seek, shift-select words, cut, set start/end), preview + **draggable timeline** (handles snap to words, cut regions, playhead), and tools.
-  - Shortcuts: Space, ←/→, `[` `]`, Delete, ⌘E, ⌘Z, 1–8.
+  - Shortcuts: Space, ←/→, `[` `]`, Delete, ⌘E, ⌘Z, 1–9.
 - **Board:** filter by assignee or *My tasks*, avatars on cards, wide columns. **Calendar:** drag posts between days to reschedule; drag clips from the tray onto a day.
 
 ![Desktop](docs/screenshots/desktop-tour.jpg)
@@ -102,7 +122,7 @@ cp .env.example .env && docker compose up -d --build     # http://localhost:8000
 ```
 The image has not been built in the environment where this was written (no Docker daemon there), so build it once before relying on it.
 
-> **Upgrading from v1:** the database schema changed (workspaces). Delete `data/app.db` once; there are no migrations yet.
+> **Upgrading from v1:** the database schema changed (workspaces). Delete `data/app.db` once. From v3 onward, new columns are added automatically at startup.
 
 ## ⚠️ Where to run YouTube downloads
 YouTube blocks most cloud/datacenter IPs ("confirm you're not a bot").
@@ -115,11 +135,13 @@ YouTube blocks most cloud/datacenter IPs ("confirm you're not a bot").
 
 ## Testing
 ```bash
-cd backend && python -m pytest -q                       # 22 tests, offline (API, quotas, render, agency, AI tools mocked)
+cd backend && python -m pytest -q                       # 28 tests, offline (API, quotas, render, agency, AI tools, scoring, director, b-roll)
 ./scripts/demo.sh &                                     # then, with Playwright available:
 node e2e/journeys.cjs /tmp/shots data/demo/sample.mp4        # 15 journeys: creator (phone), agency (desktop), client portal, owner
 node e2e/journeys-large.cjs /tmp/shots data/demo/sample.mp4  # 12 journeys: agency power user at 1440/1920, creator on iPad portrait + landscape
+node e2e/journeys-v4.cjs /tmp/shots http://localhost:8000   # score breakdown, AI director, b-roll, captions, results (use a demo video with people in it)
 python bench/benchmark.py --links my_links.txt --sources ytdlp --captions ytdlp --transcribe groq   # compare providers on real links
+python bench/eval_picks.py --links my_links.txt --n 5                                            # clip-picking quality vs YouTube "most replayed"
 ```
 
 ## Swapping providers
@@ -132,6 +154,8 @@ These are env vars, or can be changed **live** in Admin → Providers:
 | `VIDEO_SOURCES` | `ytdlp`, `sieve` |
 | `TRANSCRIBERS` | `groq`, `sarvam` (Indian languages, paid users) |
 | `CLIP_PICKERS` | `llm` (any OpenAI-compatible endpoint), `heuristic` |
+| `FACE_DETECTORS` | `yunet`, `mediapipe` (optional package), `haar` |
+| `BROLL_PROVIDERS` | `pexels` (`PEXELS_API_KEY`, free), `mock` |
 | `LLM_MODEL`, `GROQ_STT_MODEL` | comma lists with automatic fallback when a model is retired |
 
 ## Architecture
@@ -143,14 +167,17 @@ FastAPI (backend/app)
  │           calendar (+ public review portal, iCal) · billing (Razorpay, coupons, GST invoices) · admin
  ├─ worker.py   DB job queue: analyze · export · preview · repurpose  + reminders + retention janitor
  ├─ pipeline.py analyze (no download) → export (section download → cuts → reframe → captions → brand → mp4)
- ├─ engine/     media · captions (ASS) · edit (fillers/silences/cuts) · reframe · render (logo, CTA, intro/outro)
- └─ providers/  youtube (Data API, yt-dlp, Sieve) · ai (Groq, Sarvam, LLM, heuristic, creative helpers)
+ ├─ engine/     media · captions (ASS) · edit (fillers/silences/cuts) · reframe (AI director) · render (segments, b-roll, logo, CTA, intro/outro)
+ ├─ scoring.py  clip picking v2: signals (replays, energy, text) · AI judge · refine · MMR · learning loop
+ └─ providers/  youtube (Data API, yt-dlp, Sieve, heatmap) · ai (Groq, Sarvam, LLM, heuristic, creative helpers) · broll (Pexels)
 Storage: local disk (data/) · SQLite (or Postgres via DATABASE_URL)
 ```
 
 ## Known limitations
 - **Not tested against live services:** Groq, YouTube API, Resend, Razorpay, Google sign-in, Sarvam, Sieve and web push delivery were only tested against mocked responses. Validate each with real keys (the benchmark and the Admin → Providers page help).
 - **Auto-posting:** reminders + post kit + share sheet work today. Direct auto-publishing via platform APIs needs platform app approvals; plug in self-hosted Postiz or direct APIs later.
-- **Face tracking** uses OpenCV Haar cascades: free and fast, but basic.
+- **AI director:** the speaker detector is visual (mouth movement + loudness). It is not a trained audio-visual model, so off-camera speakers and very small faces can confuse it; *Follow speaker*, *Split* and *Center* are manual overrides. It was tested on real two-person footage plus synthetic unit cases, not yet on a broad podcast set.
+- **Clip picking:** the gains are by design (judge, real viewer replays, learning loop) and haven't been measured on real videos yet. Run `bench/eval_picks.py` on 20–30 of your links to get numbers before making claims. The "most replayed" heatmap only exists on videos with enough views.
+- **Not built yet:** AI dubbing/voice translation, auto-publishing (see above), animated emoji captions, AI-generated (non-stock) B-roll.
 - **Infrastructure:** no DB migrations yet (Alembic recommended before production). Local disk storage; an S3/R2 adapter fits behind `storage.py`.
 - **Background music library:** not included, pending a properly licensed catalogue.

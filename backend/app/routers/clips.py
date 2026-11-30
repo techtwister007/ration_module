@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api", tags=["clips"])
 
 RENDER_KEYS = {"template", "aspect", "layout", "show_hook", "hook_text", "captions", "style", "cuts",
                "remove_fillers", "aggressive_fillers", "remove_silences", "silence_gap", "keywords", "brand",
-               "progress_bar", "cover_in_video", "caption_lang"}
+               "progress_bar", "cover_in_video", "caption_lang", "broll"}
 STATUSES = ("draft", "review", "changes", "approved", "scheduled", "posted")
 
 
@@ -83,7 +83,7 @@ def patch_clip(cid: str, body: ClipPatch, ctx: Ctx = Depends(get_ctx)):
         c.caption_text = body.caption_text
     if body.hashtags is not None:
         c.hashtags = [h if h.startswith("#") else f"#{h}" for h in body.hashtags if h.strip()][:15]
-    if body.liked is not None:
+    if "liked" in body.model_fields_set:  # explicit null = "no opinion" (undo a thumbs up/down)
         c.liked = body.liked
     if body.assignee_id is not None:
         c.assignee_id = body.assignee_id or None
@@ -132,6 +132,16 @@ def patch_clip(cid: str, body: ClipPatch, ctx: Ctx = Depends(get_ctx)):
                 if not isinstance(v, list) or len(v) > 4000:
                     raise HTTPException(422, "Bad captions")
                 v = [[float(w[0]), float(w[1]), str(w[2])[:60]] for w in v]
+            if k == "broll" and v is not None:
+                if not isinstance(v, list):
+                    raise HTTPException(422, "Bad b-roll")
+                v = [{"t": round(float(x["t"]), 2), "dur": round(min(max(float(x.get("dur", 2.5)), 1), 6), 2),
+                      "query": str(x.get("query", ""))[:60], "on": bool(x.get("on", True)),
+                      "pick": {k2: str((x.get("pick") or {}).get(k2, ""))[:600]
+                               for k2 in ("id", "url", "thumb", "provider", "credit")},
+                      "options": [{k2: str(o.get(k2, ""))[:600] for k2 in ("id", "url", "thumb", "provider", "credit")}
+                                  for o in (x.get("options") or [])[:6]]}
+                     for x in v[:6] if x.get("pick")]
             if k == "cuts" and v is not None:
                 v = [[round(float(a), 3), round(float(b), 3)] for a, b in v][:500]
             if ed.get(k) != v:
@@ -361,3 +371,158 @@ def resolve_comment(comment_id: str, ctx: Ctx = Depends(get_ctx)):
 
 
 _ = Project
+
+
+# ------------------------------------------------------------------ AI B-roll
+def _broll_search(query: str, portrait: bool, ws: str, trial: bool) -> list[dict]:
+    res, _ = registry.run_chain("broll_providers", "search", lambda pr: pr.search(query, portrait), trial=trial,
+                                ws=ws, allow_none=True)
+    return res or []
+
+
+@router.post("/clips/{cid}/broll/suggest")
+def broll_suggest(cid: str, ctx: Ctx = Depends(get_ctx)):
+    """Plan cutaways for this clip and find stock footage for each (saved as edits.broll, all switched on)."""
+    from ..providers.broll import plan_broll
+
+    c = own_clip(ctx, cid)
+    if not registry.providers("broll_providers") or not any(p.available() for p in registry.providers("broll_providers")):
+        raise HTTPException(503, "B-roll is not configured (set PEXELS_API_KEY — it's free).")
+    trial = plan_of(ctx.ws).id == "trial"
+    words = [(w[0] - c.start, w[1] - c.start, w[2]) for w in words_in(project_words(ctx.db, c.project), c.start, c.end)]
+    try:
+        plan = registry.llm_call("broll_plan", lambda: plan_broll(words, c.end - c.start, c.project.language,
+                                                                   (c.edits or {}).get("keywords")),
+                                 trial=trial, ws=ctx.ws.id, chars=sum(len(w[2]) for w in words))
+    except Exception as e:
+        raise HTTPException(502, "AI is busy, please try again.") from e
+    portrait = (c.edits or {}).get("aspect", "9:16") in ("9:16", "4:5")
+    items = []
+    for it in plan:
+        opts = _broll_search(it["query"], portrait, ctx.ws.id, trial)
+        if opts:
+            items.append({**it, "on": True, "pick": opts[0], "options": opts[:4]})
+    if not items:
+        raise HTTPException(404, "No matching stock footage found for this clip.")
+    c.edits = {**(c.edits or {}), "broll": items}
+    ctx.db.commit()
+    return {"broll": items, "clip": clip_out(c)}
+
+
+class BrollSearch(BaseModel):
+    query: str = Field(min_length=2, max_length=60)
+
+
+@router.post("/clips/{cid}/broll/search")
+def broll_search(cid: str, body: BrollSearch, ctx: Ctx = Depends(get_ctx)):
+    c = own_clip(ctx, cid)
+    portrait = (c.edits or {}).get("aspect", "9:16") in ("9:16", "4:5")
+    return {"options": _broll_search(body.query, portrait, ctx.ws.id, plan_of(ctx.ws).id == "trial")[:6]}
+
+
+# ------------------------------------------------------------------ performance (learning loop input)
+class StatsIn(BaseModel):
+    url: str | None = Field(default=None, max_length=500)
+    platform: str | None = Field(default=None, max_length=24)
+    views: int | None = Field(default=None, ge=0)
+    likes: int | None = Field(default=None, ge=0)
+    comments: int | None = Field(default=None, ge=0)
+
+
+def youtube_stats(url: str) -> dict | None:
+    """Public view/like/comment counts for a YouTube video or Short (YouTube Data API, 1 quota unit)."""
+    import httpx
+
+    from ..config import get_settings
+    from ..providers.youtube import parse_video_id
+
+    vid = parse_video_id(url or "")
+    key = get_settings().youtube_api_key
+    if not vid or not key:
+        return None
+    r = httpx.get("https://www.googleapis.com/youtube/v3/videos", timeout=15,
+                  params={"id": vid, "part": "statistics", "key": key})
+    if r.status_code != 200 or not r.json().get("items"):
+        return None
+    st = r.json()["items"][0]["statistics"]
+    return {"views": int(st.get("viewCount", 0)), "likes": int(st.get("likeCount", 0)),
+            "comments": int(st.get("commentCount", 0)), "source": "youtube_api"}
+
+
+@router.post("/clips/{cid}/stats")
+def set_stats(cid: str, body: StatsIn, ctx: Ctx = Depends(get_ctx)):
+    """Record how a posted clip performed: a YouTube link is fetched automatically, other platforms are typed in."""
+    from datetime import datetime, timezone
+
+    c = own_clip(ctx, cid)
+    st = dict(c.stats or {})
+    for k in ("url", "platform", "views", "likes", "comments"):
+        v = getattr(body, k)
+        if v is not None:
+            st[k] = v
+    if st.get("url") and ("youtu" in st["url"]) and body.views is None:
+        try:
+            yt = youtube_stats(st["url"])
+        except Exception:
+            yt = None
+        if yt:
+            st.update(yt)
+            st["platform"] = st.get("platform") or "youtube"
+    if "source" not in st or body.views is not None:
+        st["source"] = "manual" if body.views is not None else st.get("source", "")
+    st["fetched_at"] = datetime.now(timezone.utc).isoformat()
+    c.stats = st
+    if c.status != "posted" and st.get("views") is not None:
+        c.status = "posted"
+    ctx.db.commit()
+    return {"clip": clip_out(c)}
+
+
+# ------------------------------------------------------------------ AI director preview
+@router.get("/clips/{cid}/director")
+def director_preview(cid: str, ctx: Ctx = Depends(get_ctx)):
+    """Run the reframing director on the preview source so the editor shows the real framing before export.
+    Returns per-segment layout and crop centres sampled every 0.25 s (cached per clip range/aspect/layout)."""
+    from ..engine import reframe
+    from ..engine.render import out_size
+
+    c = own_clip(ctx, cid)
+    ed = c.edits or {}
+    layout, aspect = ed.get("layout", "auto"), ed.get("aspect", "9:16")
+    key = f"{c.start}-{c.end}-{aspect}-{layout}"
+    cached = (c.ai or {}).get("director")
+    if cached and cached.get("key") == key:
+        return cached
+    src = preview_source(c.project, c)
+    if not src:
+        raise HTTPException(409, "Preview is not ready yet")
+    path, off = get_storage().path(src[0]), src[1]
+    info = media.probe(path)
+    W, H = out_size(aspect, 360)
+    crop_frac = info["height"] * (W / H) / max(info["width"], 1)
+    if crop_frac >= 0.97:
+        out = {"key": key, "segments": [{"t0": 0, "t1": c.end - c.start, "kind": "fit" if layout != "center" else "crop"}]}
+    else:
+        sc = reframe.scan(path, max(c.start - off, 0), c.end - off, fps=4)
+        segs = reframe.plan(sc, crop_frac, "track" if layout == "track" else "auto")
+        two = sorted(sc.tracks, key=lambda t: -len(t.frames))[:2]
+        if layout == "split" and len(two) == 2:  # explicit split: the two most visible people, whole clip
+            import numpy as np
+
+            med = sorted((reframe.Face(*(float(np.median([getattr(f, k) for f in t.frames.values()]))
+                                         for k in ("x", "y", "w", "h"))) for t in two), key=lambda f: f.cx)
+            segs = [reframe.Segment(0, c.end - c.start, "split", split=tuple(med))]
+        out_segs = []
+        for s in segs:
+            d: dict = {"t0": round(s.t0, 2), "t1": round(s.t1, 2), "kind": s.kind}
+            if s.kind == "crop":
+                d["xs"] = [round(s.x_at(t / 4, sc.fps), 3) for t in range(int((s.t1 - s.t0) * 4) + 1)]
+            if s.kind == "split" and s.split:
+                d["faces"] = [{"cx": round(f.cx, 3), "cy": round(f.cy, 3), "w": round(f.w, 3), "h": round(f.h, 3)}
+                              for f in s.split]
+            out_segs.append(d)
+        out = {"key": key, "segments": out_segs, "crop_frac": round(crop_frac, 4), "people": len(sc.tracks),
+               "detector": sc.detector}
+    c.ai = {**(c.ai or {}), "director": out}
+    ctx.db.commit()
+    return out

@@ -322,3 +322,7 @@ input[type="range"] {
 ::selection {
   background: rgba(139, 92, 246, 0.35);
 }
+
+/* caption "bounce" template (mirrors the ASS \t scale animation) */
+@keyframes cap-bounce { from { transform: scale(1.35); } to { transform: scale(1); } }
+.cap-bounce { animation: cap-bounce 0.11s ease-out; }

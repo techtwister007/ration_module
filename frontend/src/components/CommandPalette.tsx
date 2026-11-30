@@ -1,5 +1,5 @@
 import {
-  ArrowRight, Buildings, CalendarDots, Crown, FilmStrip, FolderSimple, House, Kanban, MagnifyingGlass, Moon, Palette, Plus,
+  ArrowRight, Buildings, CalendarDots, ChartLineUp, Crown, FilmStrip, FolderSimple, House, Kanban, MagnifyingGlass, Moon, Palette, Plus,
   ShieldStar, User, UsersThree,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -59,7 +59,7 @@ export function CommandPalette({ open, onClose, onOpen, onHelp }: { open: boolea
         return;
       }
       if (g) {
-        const map: Record<string, string> = { h: "/", p: "/projects", c: "/calendar", b: "/board", m: "/exports", k: "/brand", t: "/team", a: "/account" };
+        const map: Record<string, string> = { h: "/", p: "/projects", c: "/calendar", b: "/board", m: "/exports", r: "/results", k: "/brand", t: "/team", a: "/account" };
         if (map[e.key]) nav(map[e.key], { viewTransition: true });
         g = false;
         return;
@@ -92,6 +92,7 @@ export function CommandPalette({ open, onClose, onOpen, onHelp }: { open: boolea
       { id: "projects", label: "Projects", icon: FolderSimple, group: "Go to", run: go("/projects"), keys: "G P" },
       { id: "calendar", label: "Calendar", icon: CalendarDots, group: "Go to", run: go("/calendar"), keys: "G C" },
       { id: "exports", label: "My clips", icon: FilmStrip, group: "Go to", run: go("/exports"), keys: "G M" },
+      { id: "results", label: "Results (views & AI accuracy)", icon: ChartLineUp, group: "Go to", run: go("/results"), keys: "G R" },
       { id: "brand", label: "Brand kits", icon: Palette, group: "Go to", run: go("/brand"), keys: "G K" },
       { id: "pricing", label: "Plans & upgrade", icon: Crown, group: "Go to", run: go("/pricing") },
       { id: "account", label: "Account", icon: User, group: "Go to", run: go("/account"), keys: "G A" },
@@ -161,8 +162,8 @@ export function CommandPalette({ open, onClose, onOpen, onHelp }: { open: boolea
 }
 
 const SHORTCUTS: [string, [string, string][]][] = [
-  ["Anywhere", [["⌘K / Ctrl K", "Search & commands"], ["/", "Search"], ["N", "New project"], ["G then H/P/C/B/M/K/T/A", "Go to Home / Projects / Calendar / Board / My clips / Brand / Team / Account"], ["?", "This help"]]],
-  ["Clip editor", [["Space", "Play / pause"], ["← / →", "Back / forward 1s (Shift: 0.1s)"], ["[ / ]", "Set clip start / end at playhead"], ["Delete", "Cut selected words"], ["⌘Z / ⌘⇧Z", "Undo / redo"], ["⌘E", "Export"], ["1–8", "Switch tool"]]],
+  ["Anywhere", [["⌘K / Ctrl K", "Search & commands"], ["/", "Search"], ["N", "New project"], ["G then H/P/C/B/M/R/K/T/A", "Go to Home / Projects / Calendar / Board / My clips / Results / Brand / Team / Account"], ["?", "This help"]]],
+  ["Clip editor", [["Space", "Play / pause"], ["← / →", "Back / forward 1s (Shift: 0.1s)"], ["[ / ]", "Set clip start / end at playhead"], ["Delete", "Cut selected words"], ["⌘Z / ⌘⇧Z", "Undo / redo"], ["⌘E", "Export"], ["1–9", "Switch tool"]]],
   ["Projects", [["Shift-click", "Select a range of clips"], ["⌘A", "Select all clips"]]],
 ];
 

@@ -11,6 +11,7 @@ const Onboarding = lazy(() => import("./components/Onboarding").then((m) => ({ d
 const ProjectPage = lazy(() => import("./pages/ProjectPage"));
 const ClipEditor = lazy(() => import("./pages/ClipEditor"));
 const Admin = lazy(() => import("./pages/Admin"));
+const Results = lazy(() => import("./pages/Results"));
 const Review = lazy(() => import("./pages/Review"));
 const ws = () => import("./pages/Workspace");
 const ag = () => import("./pages/Agency");
@@ -103,6 +104,7 @@ export default function App() {
             <Route path="/projects/:id" element={<ProjectPage />} />
             <Route path="/clips/:id" element={<ClipEditor />} />
             <Route path="/exports" element={<ExportsPage />} />
+            <Route path="/results" element={<Results />} />
             <Route path="/board" element={<BoardPage />} />
             <Route path="/calendar" element={<CalendarPage />} />
             <Route path="/post/:id" element={<PostKitPage />} />

@@ -11,6 +11,6 @@ mkdir -p data/demo
 [ -f data/demo/sample.mp4 ] || ffmpeg -y -v error -f lavfi -i "testsrc2=size=1280x720:rate=25" \
   -f lavfi -i "sine=frequency=330" -t 90 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest data/demo/sample.mp4
 export ENV=dev DATA_DIR="$PWD/data/demo" DATABASE_URL="sqlite:///$PWD/data/demo/app.db" \
-  METADATA_PROVIDERS=mock CAPTION_PROVIDERS=mock VIDEO_SOURCES=mock TRANSCRIBERS=mock CLIP_PICKERS=heuristic \
+  METADATA_PROVIDERS=mock CAPTION_PROVIDERS=mock VIDEO_SOURCES=mock TRANSCRIBERS=mock CLIP_PICKERS=heuristic BROLL_PROVIDERS=mock \
   MOCK_VIDEO_FILE="$PWD/data/demo/sample.mp4" ADMIN_EMAILS="${ADMIN_EMAILS:-owner@clipkaro.dev}"
 cd backend && exec uvicorn app.main:app --port 8000

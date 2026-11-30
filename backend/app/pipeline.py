@@ -23,7 +23,9 @@ from .models import BrandKit, Clip, Member, Project, Transcript, UsageEvent, Wor
 from .notify import notify
 from .plans import plan_of
 from .providers import registry
-from .providers.ai import LENGTHS, fmt_ts, repurpose_pack, transcript_lines
+from . import scoring
+from .engine.reframe import energy_curve
+from .providers.ai import LENGTHS, fmt_ts, llm_available, repurpose_pack, transcript_lines
 from .providers.base import ClipSuggestion, Meta, ProviderFailed, Word
 from .providers.youtube import canonical_url
 from .storage import get_storage, work_dir
@@ -76,10 +78,10 @@ def snap(sugg: ClipSuggestion, words: list[Word], lo: float, hi: float, limit: f
     return sugg
 
 
-def dedupe(cands: list[ClipSuggestion], n: int) -> list[ClipSuggestion]:
+def dedupe(cands: list[ClipSuggestion], n: int, overlap: float = 0.35) -> list[ClipSuggestion]:
     out: list[ClipSuggestion] = []
     for c in sorted(cands, key=lambda c: -c.score):
-        if not any(min(c.end, o.end) - max(c.start, o.start) > 0.35 * (c.end - c.start) for o in out):
+        if not any(min(c.end, o.end) - max(c.start, o.start) > overlap * (c.end - c.start) for o in out):
             out.append(c)
         if len(out) >= n:
             break
@@ -131,19 +133,56 @@ def analyze(project_id: str) -> None:
 
         lang = opts.get("language") or meta.language or "auto"
         _set(db, p, stage="Getting transcript", progress=20)
-        words, tsrc = _get_transcript(db, p, ws, lang, trial, t_from, t_to, full)
+        words, tsrc, sig = _get_transcript(db, p, ws, lang, trial, t_from, t_to, full)
         words = words_in(words, t_from, t_to)
         if len(words) < 10:
             raise UserFacingError("We couldn't find enough speech in this video to make clips.")
+        if p.source_type == "youtube" and not sig.heatmap:
+            try:
+                url = canonical_url(p.source_key)
+                hm, _ = registry.run_chain("caption_providers", "heatmap",
+                                           lambda pr: pr.heatmap(url, p.source_key) if hasattr(pr, "heatmap") else None,
+                                           trial=trial, allow_none=True, ws=ws.id)
+                if hm:
+                    sig.heatmap = hm
+                    _save_signals(db, p, sig, full)
+            except Exception as e:  # the heatmap is a bonus, never a blocker
+                log.info("heatmap unavailable: %s", e)
 
-        _set(db, p, stage="Finding viral moments", progress=55, transcript_source=tsrc)
+        _set(db, p, stage="Finding viral moments", progress=50, transcript_source=tsrc)
         lo, hi = LENGTHS.get(opts.get("clip_length", "auto"), LENGTHS["auto"])
         n = int(opts.get("max_clips") or 10)
         chars = sum(len(w[2]) + 1 for w in words)
-        sugg, _ = registry.run_chain("clip_pickers", "pick", lambda pr: pr.pick(words, meta, {**opts, "max_clips": n}),
+        want = min(n * 2 + 4, 30)  # over-generate, then judge
+        sugg, _ = registry.run_chain("clip_pickers", "pick", lambda pr: pr.pick(words, meta, {**opts, "max_clips": want}),
                                      trial=trial, ctx={"chars": chars}, ws=ws.id)
-        snapped = [s for s in (snap(x, words, lo, hi, t_to) for x in sugg) if s and s.start >= t_from - 1]
-        final = dedupe(snapped, n)
+        pool = list(sugg) + [c for c in scoring.peak_candidates(sig, words, lo, hi) if t_from <= c.start <= t_to]
+        snapped = [s for s in (snap(x, words, lo, hi, t_to) for x in pool) if s and s.start >= t_from - 1]
+        cands = dedupe(snapped, 24, overlap=0.8)
+        if not cands:
+            raise UserFacingError("No good moments found. Try a different clip length or timeframe.")
+
+        _set(db, p, stage="Scoring every moment", progress=70)
+        ratings: dict[int, dict] = {}
+        if llm_available() and len(cands) > 1:
+            try:
+                ex = scoring.examples_from(_recent_feedback(db, ws.id))
+                ratings = registry.llm_call(
+                    "judge", lambda: scoring.judge(cands, words, p.title, p.language or lang, ex, opts.get("prompt", "")),
+                    trial=trial, ws=ws.id, chars=sum(int(c.end - c.start) * 15 for c in cands))
+            except Exception as e:
+                log.warning("judge failed, using picker scores: %s", e)
+        for i, c in enumerate(cands, 1):
+            r = ratings.get(i)
+            scoring.refine(c, words, lo, hi, (r or {}).get("start_at", ""), (r or {}).get("end_after", ""))
+            if r:
+                c.title = str(r.get("title") or c.title)[:120]
+                c.hook = str(r.get("hook_text") or c.hook)[:120]
+                if r.get("verdict") and not c.reason:
+                    c.reason = str(r["verdict"])[:400]
+            c.ai = scoring.combine(c, words, sig, r)
+            c.score = c.ai["score"]
+        final = scoring.mmr(sorted(cands, key=lambda c: -c.score), words, n)
         if not final:
             raise UserFacingError("No good moments found. Try a different clip length or timeframe.")
 
@@ -157,7 +196,8 @@ def analyze(project_id: str) -> None:
             if opts.get("remove_fillers"):
                 edits["remove_fillers"] = True
             db.add(Clip(project_id=p.id, start=s.start, end=s.end, title=s.title or "Untitled clip", hook=s.hook,
-                        reason=s.reason, score=s.score, hashtags=s.hashtags, caption_text=s.caption, edits=edits))
+                        reason=s.reason, score=s.score, hashtags=s.hashtags, caption_text=s.caption, edits=edits,
+                        ai=s.ai))
         _set(db, p, status="ready", stage="Done", progress=100)
         took = time.time() - t_start
         notify([p.user_id], "project_ready", f"✨ {len(final)} clips ready", p.title[:120], f"/projects/{p.id}",
@@ -175,16 +215,34 @@ def analyze(project_id: str) -> None:
         db.close()
 
 
+def _recent_feedback(db, ws_id: str) -> list[Clip]:
+    """Clips this workspace reacted to (liked, rejected, posted, measured) — the learning loop."""
+    from sqlalchemy import or_
+
+    q = (select(Clip).join(Project).where(Project.workspace_id == ws_id)
+         .where(or_(Clip.liked.is_not(None), Clip.status.in_(["posted", "approved", "changes"])))
+         .order_by(Clip.updated_at.desc()).limit(60))
+    return list(db.scalars(q))
+
+
+def _save_signals(db, p: Project, sig: "scoring.Signals", full: bool) -> None:
+    tr = db.get(Transcript, p.source_key if full else f"p:{p.id}")
+    if tr:
+        tr.signals = sig.to_json()
+        db.commit()
+
+
 def _get_transcript(db, p: Project, ws: Workspace, lang: str, trial: bool, t_from: float, t_to: float,
-                    full: bool) -> tuple[list[Word], str]:
+                    full: bool) -> tuple[list[Word], str, "scoring.Signals"]:
     cached = db.get(Transcript, p.source_key) or db.get(Transcript, f"p:{p.id}")
     if cached and cached.words:
         if cached.language and lang == "auto":
             p.language = cached.language
-        return [tuple(w) for w in cached.words], cached.source
+        return [tuple(w) for w in cached.words], cached.source, scoring.Signals.from_json(cached.signals)
 
     words: list[Word] = []
     src, language = "", lang
+    sig = scoring.Signals()
     if p.source_type == "youtube":
         url = canonical_url(p.source_key)
         res, _ = registry.run_chain("caption_providers", "captions", lambda pr: pr.captions(url, p.source_key, lang),
@@ -196,26 +254,32 @@ def _get_transcript(db, p: Project, ws: Workspace, lang: str, trial: bool, t_fro
                 raise UserFacingError("The free trial supports videos with captions. Upload the file or upgrade.")
             tmp = work_dir("audio", p.id)
             audio, _ = registry.run_chain("video_sources", "audio", lambda pr: pr.audio(url, tmp), trial=trial, ws=ws.id)
-            words, src, language = _stt(audio, tmp, lang, trial, t_from, t_to, full, ws.id)
+            words, src, language, sig = _stt(audio, tmp, lang, trial, t_from, t_to, full, ws.id)
             shutil.rmtree(tmp, ignore_errors=True)
     else:
         tmp = work_dir("audio", p.id)
-        words, src, language = _stt(upload_path(p), tmp, lang, trial, t_from, t_to, full, ws.id)
+        words, src, language, sig = _stt(upload_path(p), tmp, lang, trial, t_from, t_to, full, ws.id)
         shutil.rmtree(tmp, ignore_errors=True)
     if language and language != "auto":
         p.language = language
     if words:
         db.merge(Transcript(source_key=p.source_key if full else f"p:{p.id}", language=language or "",
-                            source=src, words=[list(w) for w in words]))
+                            source=src, words=[list(w) for w in words], signals=sig.to_json()))
     db.commit()
-    return words, src
+    return words, src, sig
 
 
 def _stt(src: Path, tmp: Path, lang: str, trial: bool, t_from: float, t_to: float, full: bool, ws: str):
     audio = media.extract_audio(src, tmp / "speech.mp3", None if full else t_from, None if full else t_to)
     res = registry.transcribe(audio, lang, trial, ws)
     off = 0.0 if full else t_from
-    return [(w[0] + off, w[1] + off, w[2]) for w in res.words], res.source or "stt", res.language or lang
+    sig = scoring.Signals()
+    try:  # loudness per second: laughs, raised voices, applause
+        e = energy_curve(audio, 0, media.probe(audio)["duration"] + 1, 1.0)
+        sig = scoring.Signals(energy=[float(x) for x in e], energy_offset=off)
+    except Exception as ex:
+        log.info("energy curve failed: %s", ex)
+    return [(w[0] + off, w[1] + off, w[2]) for w in res.words], res.source or "stt", res.language or lang, sig
 
 
 # ------------------------------------------------------------------ sections
@@ -325,6 +389,8 @@ def export(clip_id: str) -> None:
         if ed.get("cover_in_video") and (clip.cover or {}).get("key"):
             cover = st.path(clip.cover["key"])
 
+        broll = _broll_files(ed, cuts_abs, clip, trial, ws.id)
+
         out_rel = f"exports/{ws.id}/{p.id}/{clip.id}.mp4"
         out = st.path(out_rel)
         tmp_out = out.with_name(out.stem + ".tmp.mp4")
@@ -333,8 +399,10 @@ def export(clip_id: str) -> None:
                           hook=(ed.get("hook_text") or clip.hook) if ed.get("show_hook", True) else "",
                           watermark=f"Made with {get_settings().app_name}" if plan.watermark else "",
                           caption_overrides=ed.get("style") or {}, keywords=ed.get("keywords") or [],
-                          cuts=cuts_rel, cover=cover, brand=brand)
+                          cuts=cuts_rel, cover=cover, brand=brand, broll=broll)
         render_clip(section, rel_a, rel_b, words_rel, tmp_out, opts, progress=lambda x, s="": prog(0.3 + x * 0.6, s))
+        if opts.plan_out:
+            clip.ai = {**(clip.ai or {}), "reframe": opts.plan_out}
         tmp_out.replace(out)
         thumb_rel = f"exports/{ws.id}/{p.id}/{clip.id}.jpg"
         media.thumbnail(out, st.path(thumb_rel), at=min(1.0, (rel_b - rel_a) / 2))
@@ -352,6 +420,43 @@ def export(clip_id: str) -> None:
             db.commit()
     finally:
         db.close()
+
+
+def _broll_files(ed: dict, cuts_abs: list, clip: Clip, trial: bool, ws: str) -> list[dict]:
+    """Download (cached) the chosen stock cutaways; shift their times past any cut-out parts."""
+    from .engine.edit import kept_segments
+    from .providers.broll import cache_path
+
+    items = [b for b in (ed.get("broll") or []) if b.get("on", True) and (b.get("pick") or {}).get("url")]
+    if not items:
+        return []
+    segs = kept_segments(clip.start, clip.end, cuts_abs) if cuts_abs else [(clip.start, clip.end)]
+
+    def remap(t_rel: float) -> float | None:
+        t = clip.start + t_rel
+        acc = 0.0
+        for a, b in segs:
+            if a <= t <= b:
+                return acc + t - a
+            acc += b - a
+        return None
+
+    out = []
+    for b in items:
+        t = remap(float(b["t"]))
+        if t is None:
+            continue
+        dst = cache_path(b["pick"])
+        if not dst.exists() or dst.stat().st_size == 0:
+            try:
+                registry.run_chain("broll_providers", "download",
+                                   lambda pr: pr.download(b["pick"], dst) if pr.name == b["pick"].get("provider") else None,
+                                   trial=trial, ws=ws)
+            except Exception as e:  # a missing cutaway never fails the export
+                log.warning("b-roll download failed: %s", e)
+                continue
+        out.append({"t": t, "dur": float(b.get("dur", 2.5)), "file": dst})
+    return out
 
 
 # ------------------------------------------------------------------ PREVIEW (YouTube clips)
@@ -422,12 +527,12 @@ def suggest_frames(src: Path, a: float, b: float, n: int = 6) -> list[float]:
     """Best cover frames: big sharp face + good brightness."""
     import cv2
 
-    from .engine.reframe import _detector
+    from .engine.reframe import get_detector
 
     cap = cv2.VideoCapture(str(src))
     if not cap.isOpened():
         return []
-    det = _detector()
+    det = get_detector()
     scored = []
     steps = 24
     for i in range(steps):
@@ -442,8 +547,7 @@ def suggest_frames(src: Path, a: float, b: float, n: int = 6) -> list[float]:
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         sharp = cv2.Laplacian(gray, cv2.CV_64F).var()
         bright = gray.mean()
-        faces = det.detectMultiScale(cv2.equalizeHist(gray), 1.15, 6, minSize=(24, 24))
-        face = max((f[2] * f[3] for f in faces), default=0) / (small.shape[0] * small.shape[1])
+        face = max((f.w * f.h for f in det(small)), default=0)
         score = face * 400 + min(sharp, 800) / 40 + (20 - abs(bright - 128) / 6.4)
         scored.append((score, round(t, 2)))
     cap.release()

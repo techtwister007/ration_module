@@ -10,6 +10,7 @@ from ..db import SessionLocal
 from ..engine import media
 from ..models import ProviderCall
 from .ai import GroqWhisper, HeuristicPicker, LLMPicker, MockTranscriber, SarvamSTT
+from .broll import MockBroll, Pexels
 from .base import Meta, ProviderFailed, ProviderUnavailable, TranscriptResult
 from .youtube import SieveSource, YouTubeDataAPI, YtDlp
 
@@ -36,6 +37,15 @@ class MockSource:
     def captions(self, url, video_id, lang_hint):
         return None
 
+    def heatmap(self, url, video_id):
+        """Synthetic "most replayed" curve with a peak around 40 s (exercises the audience signal)."""
+        import math
+
+        d = media.probe(self.file)["duration"]
+        n = 100
+        return [(d * i / n, d * (i + 1) / n, round(0.3 + 0.7 * math.exp(-((d * i / n - 40) / 8) ** 2), 3))
+                for i in range(n)]
+
     def audio(self, url: str, out_dir: Path) -> Path:
         return media.extract_audio(self.file, out_dir / "audio.mp3")
 
@@ -49,6 +59,7 @@ _REGISTRY: dict[str, dict[str, Callable[[], Any]]] = {
     "video_sources": {"ytdlp": YtDlp, "sieve": SieveSource, "mock": MockSource},
     "transcribers": {"groq": GroqWhisper, "sarvam": SarvamSTT, "mock": MockTranscriber},
     "clip_pickers": {"llm": LLMPicker, "heuristic": HeuristicPicker},
+    "broll_providers": {"pexels": Pexels, "mock": MockBroll},
 }
 
 # rough $ cost estimates, used for dashboards and the free-tier kill switch

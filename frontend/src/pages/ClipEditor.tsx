@@ -1,6 +1,7 @@
+import { ScoreBreakdown } from "../components/AiScore";
 import {
   ArrowArcLeft, ArrowArcRight, ArrowLeft, CalendarPlus, ChatCircleDots, Check, CircleNotch, Crop, FileArrowDown, Image as ImageIcon,
-  MagicWand, Minus, Palette, Plus, Scissors, Subtitles, TextAa, TextT, Translate,
+  FilmSlate, MagnifyingGlass, MagicWand, Minus, Palette, Sparkle, UserFocus, Plus, Scissors, Subtitles, TextAa, TextT, Translate,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
@@ -17,7 +18,7 @@ import { api, downloadAuthed } from "../lib/api";
 import { isTeam, useAuth } from "../lib/auth";
 import { fmtPrecise, fmtTime, slug, timeAgo } from "../lib/format";
 import { useKits, useMediaQuery, useTemplates } from "../lib/hooks";
-import type { Clip, ClipEdits, CommentT, Project, Template, Word } from "../lib/types";
+import type { BrollItem, BrollOption, Clip, ClipEdits, CommentT, Director, DirectorSeg, Project, Template, Word } from "../lib/types";
 import { LANGS } from "./Home";
 import { ScoreBadge, STATUS_LABEL } from "./ProjectPage";
 
@@ -26,10 +27,10 @@ interface Payload {
   fillers: Word[]; strong_fillers: Word[]; silences: [number, number][]; cuts: [number, number][]; comments: CommentT[]; ai: boolean; plan: string;
 }
 interface Draft { start: number; end: number; title: string; caption_text: string; edits: ClipEdits }
-type Tool = "captions" | "cut" | "trim" | "layout" | "hook" | "cover" | "brand" | "post";
+type Tool = "captions" | "cut" | "trim" | "layout" | "broll" | "hook" | "cover" | "brand" | "post";
 const TOOLS: { id: Tool; label: string; icon: typeof Subtitles }[] = [
   { id: "captions", label: "Captions", icon: Subtitles }, { id: "cut", label: "Cut", icon: Scissors }, { id: "trim", label: "Trim", icon: TextT },
-  { id: "layout", label: "Layout", icon: Crop }, { id: "hook", label: "Hook", icon: TextAa }, { id: "cover", label: "Cover", icon: ImageIcon },
+  { id: "layout", label: "Layout", icon: Crop }, { id: "broll", label: "B-roll", icon: FilmSlate }, { id: "hook", label: "Hook", icon: TextAa }, { id: "cover", label: "Cover", icon: ImageIcon },
   { id: "brand", label: "Brand", icon: Palette }, { id: "post", label: "Post", icon: ChatCircleDots },
 ];
 const ASPECT: Record<string, number> = { "9:16": 9 / 16, "1:1": 1, "4:5": 4 / 5, "16:9": 16 / 9 };
@@ -151,7 +152,7 @@ export default function ClipEditor() {
       else if (e.key === "[") update({ start: +(draft.start + c.t).toFixed(2) });
       else if (e.key === "]") update({ end: +(draft.start + c.t).toFixed(2) });
       else if ((e.key === "Delete" || e.key === "Backspace") && wsel) { e.preventDefault(); cutSelection(); }
-      else if (/^[1-8]$/.test(e.key)) setTool(TOOLS[+e.key - 1].id);
+      else if (/^[1-9]$/.test(e.key)) setTool(TOOLS[+e.key - 1].id);
     };
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
@@ -245,7 +246,7 @@ export default function ClipEditor() {
 
         {desktop ? (
           <div className="no-scrollbar sticky top-16 max-h-[calc(100dvh-5rem)] min-w-0 overflow-y-auto pb-6">
-            <div className="depth sticky top-0 z-20 grid grid-cols-4 gap-1 rounded-2xl p-1.5">
+            <div className="depth sticky top-0 z-20 grid grid-cols-5 gap-1 rounded-2xl p-1.5">
               {TOOLS.map((tl) => (
                 <button key={tl.id} onClick={() => setTool(tl.id)} className={clsx("flex flex-col items-center gap-1 rounded-xl py-2 text-[11px] font-semibold transition", tool === tl.id ? "bg-brand/12 text-ink" : "text-ink-2 hover:bg-surface-2")}>
                   <tl.icon className={clsx("h-5 w-5", tool === tl.id && "text-brand")} weight={tool === tl.id ? "duotone" : "regular"} />{tl.label}
@@ -331,8 +332,35 @@ function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord, clo
     const el = strip.current?.querySelector<HTMLElement>(`[data-i="${active}"]`);
     if (el && playing) el.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
   }, [active, playing]);
-  const fit = draft.edits.layout === "fit";
-  const split = draft.edits.layout === "split";
+  const layout = draft.edits.layout ?? "auto";
+  const smart = layout === "auto" || layout === "track";
+  const dirKey = `${clip.start}-${clip.end}-${clip.edits.aspect ?? "9:16"}-${clip.edits.layout ?? "auto"}`;
+  const director = useQuery({
+    queryKey: ["director", clip.id, dirKey],
+    queryFn: () => api<Director>(`/api/clips/${clip.id}/director`),
+    enabled: !ytMode && (smart || layout === "split") && (clip.edits.layout ?? "auto") === layout,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const seg: DirectorSeg | undefined = smart || layout === "split" ? director.data?.segments.find((g) => t >= g.t0 && t < g.t1) ?? director.data?.segments.at(-1) : undefined;
+  const mode = layout === "fit" ? "fit" : layout === "split" ? "split" : layout === "center" ? "center" : seg?.kind ?? "center";
+  const fit = mode === "fit";
+  const split = mode === "split";
+  const srcAr = director.data?.crop_frac ? aspect / director.data.crop_frac : 16 / 9;
+  const posFor = (cx: number, panelAr: number) => {
+    const f = Math.min(1, panelAr / srcAr);
+    return f >= 0.999 ? 50 : Math.min(100, Math.max(0, ((cx - f / 2) / (1 - f)) * 100));
+  };
+  const mainPos = (() => {
+    if (split) return seg?.faces?.[0] ? `${posFor(seg.faces[0].cx, aspect * 2)}% 35%` : "25% 50%";
+    if (mode === "crop" && seg?.xs?.length) return `${posFor(seg.xs[Math.min(seg.xs.length - 1, Math.max(0, Math.round((t - seg.t0) * 4)))], aspect)}% 50%`;
+    return "50% 50%";
+  })();
+  const bottomPos = split ? (seg?.faces?.[1] ? `${posFor(seg.faces[1].cx, aspect * 2)}% 35%` : "75% 50%") : "75% 50%";
+  // split panels zoom in on each face like the export does (crop ≈ 3 face-heights tall)
+  const zoomFor = (f?: { h: number }) => (f ? Math.min(Math.max(1 / Math.max(f.h * 3, 0.35), 1), 2.6) : 1);
+  const panelStyle = (f: { h: number } | undefined, pos: string): React.CSSProperties => ({ transform: `scale(${zoomFor(f)})`, transformOrigin: pos });
+  const broll = (draft.edits.broll ?? []).find((b) => b.on && t >= b.t && t < b.t + b.dur);
   const hook = draft.edits.hook_text ?? clip.hook;
 
   return (
@@ -353,15 +381,22 @@ function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord, clo
         <div ref={box} onClick={toggle} className="relative w-full overflow-hidden rounded-3xl bg-black shadow-2xl"
           style={{ aspectRatio: aspect, maxWidth: aspect < 1 ? `min(100%, 340px, calc((100dvh - 330px) * ${aspect}))` : "min(100%, 640px)" }}>
           {fit && <VideoBg src={preview!.url} />}
-          {split ? (
-            <div className="absolute inset-0 grid grid-rows-2">
-              <div className="overflow-hidden"><VideoPlayer ref={player} src={`${preview!.url}#t=${pStart}`} className="h-full w-full object-cover" style={{ objectPosition: "25% 50%" }} /></div>
-              <div className="overflow-hidden"><MirrorVideo player={player} src={preview!.url} pos="75% 50%" /></div>
-            </div>
-          ) : (
-            <VideoPlayer ref={player} src={`${preview!.url}#t=${pStart}`} className={clsx("absolute inset-0 h-full w-full", fit ? "object-contain" : "object-cover")} />
+          {/* one player element for every layout (switching layouts mid-clip never remounts it) */}
+          <div className={clsx("absolute inset-x-0 top-0 overflow-hidden", split ? "h-1/2" : "h-full")}>
+            <VideoPlayer ref={player} src={`${preview!.url}#t=${pStart}`} className="h-full w-full"
+              style={{ objectFit: fit ? "contain" : "cover", objectPosition: mainPos, transition: "object-position .25s linear",
+                ...(split && seg?.faces ? panelStyle(seg.faces[0], mainPos) : {}) }} />
+          </div>
+          {split && <div className="absolute inset-x-0 bottom-0 h-1/2 overflow-hidden border-t-2 border-black/60"><MirrorVideo player={player} src={preview!.url} pos={bottomPos} style={seg?.faces ? panelStyle(seg.faces[1], bottomPos) : undefined} /></div>}
+          {broll && <BrollPreview item={broll} />}
+          {smart && (
+            <span className="glass absolute left-2 top-2 flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold" data-testid="director-badge">
+              {director.isFetching ? <><CircleNotch className="h-3 w-3 animate-spin" /> Finding faces…</>
+                : director.data ? <><UserFocus className="h-3 w-3 text-brand" weight="bold" /> AI director{director.data.people ? ` · ${director.data.people} ${director.data.people === 1 ? "person" : "people"}` : ""}</>
+                  : <><UserFocus className="h-3 w-3" /> AI director at export</>}
+            </span>
           )}
-          <CaptionOverlay words={shown} t={t} template={tpl} height={size.h} width={size.w} hook={hook} showHook={draft.edits.show_hook ?? true}
+          <CaptionOverlay words={shown} t={t} template={tpl && split ? { ...tpl, pos: 0.535 } : tpl} height={size.h} width={size.w} hook={hook} showHook={draft.edits.show_hook ?? true}
             watermark={usage?.plan.watermark ? "Made with ClipKaro" : ""} />
           {draft.edits.progress_bar?.on && <div className="absolute bottom-0 left-0 h-1.5" style={{ width: `${(t / Math.max(pEnd - pStart, 0.1)) * 100}%`, background: draft.edits.progress_bar.color }} />}
         </div>
@@ -390,12 +425,23 @@ function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord, clo
   );
 }
 
+function BrollPreview({ item }: { item: BrollItem }) {
+  const http = item.pick.url.startsWith("http");
+  return (
+    <div className="anim-fade absolute inset-0 overflow-hidden">
+      {http ? <video key={item.pick.url} src={item.pick.url} poster={item.pick.thumb} autoPlay muted loop playsInline className="h-full w-full object-cover" />
+        : <div className="grad-brand flex h-full w-full items-center justify-center p-6 text-center text-lg font-bold text-white/90">{item.query}</div>}
+      <span className="absolute right-2 top-2 rounded-full bg-black/50 px-2 py-0.5 text-[10px] font-semibold text-white">B-roll</span>
+    </div>
+  );
+}
+
 function VideoBg({ src }: { src: string }) {
   return <video src={src} muted playsInline className="absolute inset-0 h-full w-full scale-110 object-cover opacity-50 blur-xl" />;
 }
 
 /** Second panel for split layout, kept in sync with the main player. */
-function MirrorVideo({ player, src, pos }: { player: React.RefObject<PlayerHandle | null>; src: string; pos: string }) {
+function MirrorVideo({ player, src, pos, style }: { player: React.RefObject<PlayerHandle | null>; src: string; pos: string; style?: React.CSSProperties }) {
   const v = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     let raf = 0;
@@ -411,7 +457,7 @@ function MirrorVideo({ player, src, pos }: { player: React.RefObject<PlayerHandl
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [player]);
-  return <video ref={v} src={src} muted playsInline className="h-full w-full object-cover" style={{ objectPosition: pos }} />;
+  return <video ref={v} src={src} muted playsInline className="h-full w-full object-cover" style={{ objectPosition: pos, ...style }} />;
 }
 
 /* ------------------------------------------------------------------ tool panels */
@@ -529,17 +575,30 @@ function ToolPanel({ tool, data, draft, cuts, update, edit, templates, cutMode, 
         </Section>
         <Section title="Framing">
           <div className="grid grid-cols-2 gap-2">
-            {([["auto", "Auto-track", "Follows the speaker"], ["center", "Center", "Fixed crop"], ["fit", "Fit + blur", "Whole frame"], ["split", "Split screen", "2 speakers stacked"]] as const).map(([v, l, dsc]) => (
-              <button key={v} onClick={() => edit({ layout: v })} className={clsx("depth rounded-2xl p-3 text-left transition", (draft.edits.layout ?? "auto") === v && "ring-grad")}>
-                <div className="text-sm font-semibold">{l}</div><div className="text-[11px] text-ink-3">{dsc}</div>
+            {([["auto", "AI director", "Cuts to whoever talks, split screen for back-and-forth, full frame for slides", true],
+              ["track", "Follow speaker", "Smooth camera on the person talking", false],
+              ["split", "Split screen", "Two people stacked, always", false],
+              ["fit", "Fit + blur", "Whole frame, blurred background", false],
+              ["center", "Center", "Fixed centre crop", false]] as const).map(([v, l, dsc, wide]) => (
+              <button key={v} onClick={() => edit({ layout: v })} className={clsx("depth rounded-2xl p-3 text-left transition", wide && "col-span-2", (draft.edits.layout ?? "auto") === v && "ring-grad")}>
+                <div className="flex items-center gap-1.5 text-sm font-semibold">{v === "auto" && <Sparkle weight="fill" className="h-4 w-4 text-brand" />}{l}{v === "auto" && <Badge tone="brand">Recommended</Badge>}</div>
+                <div className="text-[11px] text-ink-3">{dsc}</div>
               </button>
             ))}
           </div>
-          <p className="text-xs text-ink-3">Face tracking is applied during export.</p>
+          <p className="text-xs text-ink-3">Faces are tracked and the person talking stays in frame. The preview shows the planned framing{data.project.source_type === "youtube" ? " once the 9:16 preview is ready" : ""}.</p>
+          {clip.ai?.reframe && (
+            <div className="depth rounded-2xl p-3 text-xs text-ink-2">
+              <div className="mb-1 font-semibold text-ink">Last export</div>
+              {Object.entries(clip.ai.reframe.seconds).map(([k, v]) => <span key={k} className="mr-3">{k === "crop" ? "Speaker shots" : k === "split" ? "Split screen" : "Full frame"}: <b className="tabular">{v}s</b></span>)}
+              {!!clip.ai.reframe.people && <span>· {clip.ai.reframe.people} {clip.ai.reframe.people === 1 ? "person" : "people"} tracked</span>}
+            </div>
+          )}
         </Section>
       </div>
     );
   }
+  if (tool === "broll") return <BrollPanel data={data} draft={draft} edit={edit} onPayload={onPayload} />;
   if (tool === "hook") {
     return (
       <div className="space-y-4">
@@ -573,6 +632,76 @@ function ToolPanel({ tool, data, draft, cuts, update, edit, templates, cutMode, 
     <div className="space-y-5">
       <PostPanel data={data} draft={draft} update={update} onSchedule={() => setSchedOpen(true)} />
       <ScheduleSheet clip={{ ...clip, caption_text: draft.caption_text }} open={schedOpen} onClose={() => setSchedOpen(false)} />
+    </div>
+  );
+}
+
+function BrollPanel({ data, draft, edit, onPayload }: { data: Payload; draft: Draft; edit: (p: Partial<ClipEdits>) => void; onPayload: (p: Payload) => void }) {
+  const toast = useToast();
+  const items = draft.edits.broll ?? [];
+  const [busy, setBusy] = useState(false);
+  const [q, setQ] = useState<Record<number, string>>({});
+  const [searching, setSearching] = useState<number | null>(null);
+  const setItem = (i: number, p: Partial<BrollItem>) => edit({ broll: items.map((b, j) => (j === i ? { ...b, ...p } : b)) });
+  const suggest = async () => {
+    setBusy(true);
+    try {
+      await api(`/api/clips/${data.clip.id}/broll/suggest`, { method: "POST" });
+      onPayload(await api<Payload>(`/api/clips/${data.clip.id}`));
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const search = async (i: number) => {
+    const query = (q[i] ?? items[i].query).trim();
+    if (query.length < 2) return;
+    setSearching(i);
+    try {
+      const r = await api<{ options: BrollOption[] }>(`/api/clips/${data.clip.id}/broll/search`, { method: "POST", json: { query } });
+      if (!r.options.length) toast("Nothing found — try other words", "error");
+      else setItem(i, { query, options: r.options, pick: r.options[0] });
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setSearching(null);
+    }
+  };
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-ink-2">AI finds moments where a visual makes your words hit harder and adds matching stock footage. Captions stay on top.</p>
+      <Button onClick={suggest} loading={busy} variant={items.length ? "secondary" : "primary"}>
+        <MagicWand weight="fill" className="h-4 w-4" /> {items.length ? "Suggest again" : "Add AI B-roll"}
+      </Button>
+      {items.map((b, i) => (
+        <div key={i} className={clsx("depth space-y-2 rounded-2xl p-3 transition", !b.on && "opacity-55")}>
+          <div className="flex items-center gap-2">
+            <span className="tabular rounded-md bg-surface-3 px-1.5 py-0.5 text-[11px] font-semibold">{fmtTime(b.t)}</span>
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold">{b.query}</span>
+            <Switch checked={b.on} onChange={(v) => setItem(i, { on: v })} />
+          </div>
+          {b.why && <p className="text-xs text-ink-3">{b.why}</p>}
+          <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
+            {b.options.map((o) => (
+              <button key={o.id} onClick={() => setItem(i, { pick: o, on: true })} aria-label="Use this footage"
+                className={clsx("relative aspect-[9/16] w-14 shrink-0 overflow-hidden rounded-lg", o.id === b.pick.id ? "ring-2 ring-brand" : "opacity-70")}>
+                {o.thumb ? <img src={o.thumb} alt="" className="h-full w-full object-cover" loading="lazy" /> : <span className="grad-brand block h-full w-full" />}
+              </button>
+            ))}
+          </div>
+          <div className="flex gap-1.5">
+            <input value={q[i] ?? b.query} onChange={(e) => setQ({ ...q, [i]: e.target.value })} onKeyDown={(e) => e.key === "Enter" && search(i)}
+              className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface-2 px-2.5 text-sm outline-none focus:border-brand" aria-label="Search footage" />
+            <Button size="sm" variant="secondary" loading={searching === i} onClick={() => search(i)} aria-label="Search"><MagnifyingGlass className="h-4 w-4" /></Button>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] text-ink-3">
+            <label className="flex items-center gap-1">Length<input type="range" min={1.5} max={4} step={0.5} value={b.dur} onChange={(e) => setItem(i, { dur: +e.target.value })} /></label>
+            <span className="tabular">{b.dur}s</span>
+            <span className="ml-auto truncate">{b.pick.credit}</span>
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -623,7 +752,7 @@ function PostPanel({ data, draft, update, onSchedule }: { data: Payload; draft: 
           <Button variant="ghost" onClick={() => downloadAuthed(`/api/clips/${clip.id}/captions.srt`, `${slug(clip.title)}.srt`).catch((e) => toast(e.message, "error"))}><FileArrowDown className="h-4 w-4" /> SRT</Button>
         </div>
       </Section>
-      {clip.reason && <Section title="Why this clip"><p className="text-sm text-ink-2">{clip.reason}</p></Section>}
+      {(clip.reason || clip.ai?.score) && <Section title="Why this clip"><ScoreBreakdown clip={clip} /></Section>}
       {isTeam(workspace) && (
         <>
           <Section title="Status">

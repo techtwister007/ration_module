@@ -26,6 +26,18 @@ TEMPLATES: dict[str, dict] = {
     "fire": {"name": "Fire", "font": "Inter", "weight": 900, "size": 0.064, "color": "#FFFFFF",
              "highlight": "#FF6A00", "outline": "#000000", "outline_w": 0.008, "shadow": 0.004, "upper": True,
              "words": 2, "pos": 0.55, "anim": "pop", "box": False},
+    "highlight": {"name": "Highlight", "font": "Inter", "weight": 900, "size": 0.056, "color": "#FFFFFF",
+                  "highlight": "#FFFFFF", "outline": "#000000", "outline_w": 0.005, "shadow": 0, "upper": True,
+                  "words": 3, "pos": 0.68, "anim": "box", "box": False, "mark": "#7C3AED"},
+    "bounce": {"name": "Bounce", "font": "Inter", "weight": 900, "size": 0.062, "color": "#FFFFFF",
+               "highlight": "#FFD400", "outline": "#000000", "outline_w": 0.008, "shadow": 0.003, "upper": True,
+               "words": 3, "pos": 0.66, "anim": "bounce", "box": False},
+    "punch": {"name": "Punch", "font": "Inter", "weight": 900, "size": 0.09, "color": "#FFFFFF",
+              "highlight": "#FFFFFF", "outline": "#000000", "outline_w": 0.011, "shadow": 0.005, "upper": True,
+              "words": 1, "pos": 0.58, "anim": "bounce", "box": False, "alt": "#3BFF6A"},
+    "typewriter": {"name": "Typewriter", "font": "Inter", "weight": 700, "size": 0.048, "color": "#FFFFFF",
+                   "highlight": "#FFFFFF", "outline": "#000000", "outline_w": 0.004, "shadow": 0.003, "upper": False,
+                   "words": 6, "pos": 0.74, "anim": "type", "box": False},
     "none": {"name": "No captions", "font": "Inter", "weight": 700, "size": 0.05, "color": "#FFFFFF",
              "highlight": "#FFFFFF", "outline": "#000000", "outline_w": 0.0, "shadow": 0, "upper": False,
              "words": 4, "pos": 0.7, "anim": "none", "box": False, "hidden": True},
@@ -54,7 +66,8 @@ def _esc(text: str) -> str:
 def build_ass(words: list[Word], width: int, height: int, template: str = "karaoke", *, hook: str = "",
               hook_seconds: float = 3.0, watermark: str = "", overrides: dict | None = None,
               duration: float | None = None, keywords: list[str] | None = None, accent: str = "",
-              cta: str = "", cta_seconds: float = 2.5, font_family: str = "") -> str:
+              cta: str = "", cta_seconds: float = 2.5, font_family: str = "",
+              mid_ranges: list[tuple[float, float]] | None = None) -> str:
     """words are relative to the clip start (seconds)."""
     t = dict(TEMPLATES.get(template, TEMPLATES["karaoke"]))
     t.update({k: v for k, v in (overrides or {}).items() if v not in (None, "")})
@@ -78,6 +91,9 @@ def build_ass(words: list[Word], width: int, height: int, template: str = "karao
         f"Style: Cap,{family},{fs},{_ass_color(t['color'])},{_ass_color(t['highlight'])},{_ass_color(t['outline'])},"
         f"{back},0,0,0,0,100,100,0,0,{border_style},{outline},{shadow},2,{int(width * 0.08)},{int(width * 0.08)},"
         f"{margin_v},1",
+        f"Style: CapMid,{family},{fs},{_ass_color(t['color'])},{_ass_color(t['highlight'])},{_ass_color(t['outline'])},"
+        f"{back},0,0,0,0,100,100,0,0,{border_style},{outline},{shadow},5,{int(width * 0.08)},{int(width * 0.08)},"
+        f"0,1",
         f"Style: Hook,Inter Black,{hook_fs},&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,3,"
         f"{max(int(base * 0.018), 4)},0,8,{int(width * 0.1)},{int(width * 0.1)},{int(height * 0.12)},1",
         f"Style: Cta,{font_family or 'Inter Black'},{int(fs * 0.62)},&H00FFFFFF,&H00FFFFFF,"
@@ -115,18 +131,31 @@ def build_ass(words: list[Word], width: int, height: int, template: str = "karao
                 if e - s < 0.04:
                     continue
                 parts = []
+                anim = t.get("anim")
                 for wj, w2 in enumerate(page):
                     txt = _esc(w2[2].upper() if t.get("upper") else w2[2])
                     is_kw = w2[2].lower().strip(".,!?\"'") in kw
-                    if wj == wi and t["highlight"] != t["color"]:
-                        pop = "\\fscx112\\fscy112" if t.get("anim") == "pop" else ""
+                    if anim == "type" and wj > wi:  # typewriter: future words reserved but invisible
+                        parts.append(f"{{\\alpha&HFF&}}{txt}{{\\alpha&H00&}}")
+                    elif wj == wi and anim == "box":  # coloured marker behind the active word
+                        mk = _ass_color(t.get("mark") or accent or "#7C3AED")
+                        parts.append(f"{{\\3c{mk}\\bord{max(int(fs * 0.16), 6)}}}{txt}{{\\3c{_ass_color(t['outline'])}"
+                                     f"\\bord{outline}}}")
+                    elif wj == wi and anim == "bounce":
+                        col = hl if t["highlight"] != t["color"] else (
+                            _ass_color(t["alt"]) if t.get("alt") and (pi % 3 == 2 or is_kw) else base_c)
+                        parts.append(f"{{\\c{col}\\fscx135\\fscy135\\t(0,110,\\fscx100\\fscy100)}}{txt}"
+                                     f"{{\\c{base_c}\\fscx100\\fscy100}}")
+                    elif wj == wi and t["highlight"] != t["color"]:
+                        pop = "\\fscx112\\fscy112" if anim == "pop" else ""
                         parts.append(f"{{\\c{hl}{pop}}}{txt}{{\\c{base_c}\\fscx100\\fscy100}}")
                     elif is_kw:
                         parts.append(f"{{\\c{acc}}}{txt}{{\\c{base_c}}}")
                     else:
                         parts.append(txt)
                 intro = "\\fad(60,0)" if wi == 0 and t.get("anim") == "pop" else ""
-                lines.append(f"Dialogue: 0,{_ts(s)},{_ts(e)},Cap,,0,0,0,,{{{blur}{intro}}}" + " ".join(parts))
+                style = "CapMid" if any(a <= s < b for a, b in (mid_ranges or [])) else "Cap"  # split screen: on the seam
+                lines.append(f"Dialogue: 0,{_ts(s)},{_ts(e)},{style},,0,0,0,,{{{blur}{intro}}}" + " ".join(parts))
     if hook:
         lines.append(f"Dialogue: 1,{_ts(0)},{_ts(hook_seconds)},Hook,,0,0,0,,{{\\fad(150,200)}}{_esc(hook)}")
     if cta and duration:

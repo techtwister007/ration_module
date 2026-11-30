@@ -144,14 +144,33 @@ class YtDlp:
     def available(self) -> bool:
         return True
 
+    _cache: dict[str, tuple[float, dict]] = {}
+
     def _info(self, url: str) -> dict:
+        """One extraction per video for 10 minutes (metadata, captions and heatmap share it)."""
+        import time
+
         import yt_dlp
 
+        hit = self._cache.get(url)
+        if hit and time.time() - hit[0] < 600:
+            return hit[1]
         try:
             with yt_dlp.YoutubeDL(_ydl_opts({"skip_download": True})) as ydl:
-                return ydl.extract_info(url, download=False)
+                info = ydl.extract_info(url, download=False)
         except Exception as e:  # yt_dlp.DownloadError and friends
             raise ProviderFailed(_friendly(e)) from e
+        if len(self._cache) > 64:
+            self._cache.clear()
+        self._cache[url] = (time.time(), info)
+        return info
+
+    def heatmap(self, url: str, video_id: str) -> list[tuple[float, float, float]] | None:
+        """YouTube "Most replayed" graph: [(start, end, 0..1)]. Only on videos with enough views."""
+        hm = self._info(url).get("heatmap") or []
+        out = [(float(h["start_time"]), float(h["end_time"]), float(h["value"])) for h in hm
+               if "start_time" in h and "value" in h]
+        return out or None
 
     def metadata(self, url: str, video_id: str) -> Meta:
         info = self._info(url)

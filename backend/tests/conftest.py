@@ -18,7 +18,7 @@ os.environ.update({
     "CAPTION_PROVIDERS": "mock",
     "VIDEO_SOURCES": "mock",
     "TRANSCRIBERS": "mock",
-    "CLIP_PICKERS": "heuristic",
+    "CLIP_PICKERS": "heuristic", "BROLL_PROVIDERS": "mock",
     "MOCK_VIDEO_FILE": str(SAMPLE),
     "ADMIN_EMAILS": "admin@test.dev",
     "RESEND_API_KEY": "", "PUBLIC_BASE_URL": "http://testserver",
