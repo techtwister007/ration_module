@@ -137,3 +137,27 @@ def test_referral_coupons_admin(client):
     # account deletion
     assert client.delete("/api/auth/me", headers=new).status_code == 200
     assert client.get("/api/auth/me", headers=new).status_code == 401
+
+
+def test_dashboard_batch_bulk_zip(client):
+    from datetime import datetime, timedelta, timezone
+
+    h = signup(client, "dash@test.dev", "Dee")
+    p = ready_project(client, h)
+    ids = [c["id"] for c in p["clips"]]
+    me = client.get("/api/auth/me", headers=h).json()["user"]["id"]
+    r = client.post("/api/clips/bulk", headers=h, json={"clip_ids": ids, "status": "review", "assignee_id": me})
+    assert r.json()["updated"] == len(ids)
+    d = client.get("/api/dashboard", headers=h).json()
+    assert d["counts"]["review"] == len(ids) and len(d["review_queue"]) == len(ids) and d["my_tasks"]
+    assert client.get("/api/board?assignee=me", headers=h).json()["clips"]
+    t0 = datetime.now(timezone.utc) + timedelta(days=1)
+    items = [{"clip_id": cid, "at": (t0 + timedelta(days=i)).isoformat()} for i, cid in enumerate(ids)]
+    r = client.post("/api/calendar/batch", headers=h, json={"items": items, "platforms": ["instagram", "youtube"]})
+    assert r.json()["created"] == 2 * len(ids)
+    assert len(client.get("/api/dashboard", headers=h).json()["upcoming"]) == min(12, 2 * len(ids))
+    assert client.post("/api/clips/zip", headers=h, json={"clip_ids": ids}).status_code == 404  # nothing exported
+    client.post(f"/api/clips/{ids[0]}/export", headers=h)
+    worker.drain()
+    z = client.post("/api/clips/zip", headers=h, json={"clip_ids": ids})
+    assert z.status_code == 200 and z.content[:2] == b"PK"

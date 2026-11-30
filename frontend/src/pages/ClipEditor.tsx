@@ -9,6 +9,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { CaptionOverlay, pageWords, TemplateSample } from "../components/CaptionOverlay";
 import { CopyCaption, ExportBlock } from "../components/ClipActions";
 import { CoverMaker } from "../components/CoverMaker";
+import { Timeline, TranscriptPanel, type Clock } from "../components/EditorPro";
 import { PlayButton, useClipClock, VideoPlayer, YouTubePlayer, type PlayerHandle } from "../components/Player";
 import { ScheduleSheet } from "../components/ScheduleSheet";
 import { Badge, Button, Chip, Segmented, Select, Skeleton, Switch, Textarea, useToast } from "../components/ui";
@@ -49,7 +50,10 @@ export default function ClipEditor() {
   const [params] = useSearchParams();
   const qc = useQueryClient();
   const toast = useToast();
-  const desktop = useMediaQuery("(min-width: 1024px)");
+  const desktop = useMediaQuery("(min-width: 768px)");
+  const xl = useMediaQuery("(min-width: 1280px)");
+  const clock = useRef<Clock>({ t: 0, playing: false, toggle: () => undefined, seekRel: () => undefined });
+  const [wsel, setWsel] = useState<[number, number] | null>(null);
   const { data: templates } = useTemplates();
   const q = useQuery({
     queryKey: ["clip", id],
@@ -130,7 +134,24 @@ export default function ClipEditor() {
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
+        return;
       }
+      const tg = e.target as HTMLElement;
+      if (tg.tagName === "INPUT" || tg.tagName === "TEXTAREA" || tg.tagName === "SELECT" || tg.isContentEditable) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        document.querySelector<HTMLButtonElement>("[data-export-btn]")?.click();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || !draft) return;
+      const c = clock.current;
+      if (e.key === " ") { e.preventDefault(); c.toggle(); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); c.seekRel(Math.min(c.t + (e.shiftKey ? 0.1 : 1), draft.end - draft.start)); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); c.seekRel(Math.max(c.t - (e.shiftKey ? 0.1 : 1), 0)); }
+      else if (e.key === "[") update({ start: +(draft.start + c.t).toFixed(2) });
+      else if (e.key === "]") update({ end: +(draft.start + c.t).toFixed(2) });
+      else if ((e.key === "Delete" || e.key === "Backspace") && wsel) { e.preventDefault(); cutSelection(); }
+      else if (/^[1-8]$/.test(e.key)) setTool(TOOLS[+e.key - 1].id);
     };
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
@@ -144,6 +165,23 @@ export default function ClipEditor() {
     if (draft.edits.remove_silences) c.push(...data.silences);
     return merge(c.filter(([a, b]) => b > draft.start && a < draft.end));
   }, [data, draft]);
+
+  const winWords = data?.words ?? [];
+  const cutSelection = () => {
+    if (!wsel || !draft) return;
+    const lo = Math.min(...wsel);
+    const hi = Math.max(...wsel);
+    const manual = (draft.edits.cuts ?? []) as [number, number][];
+    edit({ cuts: [...manual, [+(winWords[lo][0] - 0.02).toFixed(3), +(winWords[hi][1] + 0.02).toFixed(3)]] });
+    setWsel(null);
+  };
+  const restoreSelection = () => {
+    if (!wsel || !draft) return;
+    const a = winWords[Math.min(...wsel)][0];
+    const b = winWords[Math.max(...wsel)][1];
+    edit({ cuts: ((draft.edits.cuts ?? []) as [number, number][]).filter(([x, y]) => y < a - 0.01 || x > b + 0.01) });
+    setWsel(null);
+  };
 
   if (q.isLoading || !data || !draft) return <EditorSkeleton />;
   const { clip, project } = data;
@@ -172,7 +210,13 @@ export default function ClipEditor() {
         </div>
       </header>
 
-      <div className="grid flex-1 grid-cols-1 gap-4 px-4 pt-3 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-8 lg:px-0">
+      <div className="grid flex-1 grid-cols-1 gap-4 px-4 pt-3 md:grid-cols-[minmax(0,1fr)_320px] md:gap-6 lg:grid-cols-[minmax(0,1fr)_380px] lg:px-0 xl:grid-cols-[300px_minmax(0,1fr)_380px]">
+        {xl && (
+          <div className="sticky top-16 h-[calc(100dvh-5.5rem)] min-w-0">
+            <TranscriptPanel words={data.words} start={draft.start} end={draft.end} cuts={cuts} clock={clock} sel={wsel} setSel={setWsel}
+              onCut={cutSelection} onRestore={restoreSelection} onSetStart={(t) => update({ start: t })} onSetEnd={(t) => update({ end: t })} />
+          </div>
+        )}
         <div className="flex min-w-0 flex-col items-center gap-3">
           {finalReady && (
             <Segmented value={view} onChange={setView} className="w-64" options={[{ value: "final", label: "Final export" }, { value: "edit", label: "Edit preview" }]} />
@@ -182,7 +226,8 @@ export default function ClipEditor() {
               <video src={clip.video_url} poster={clip.thumb_url} controls playsInline className="h-full w-full object-contain" />
             </div>
           ) : (
-            <Stage data={data} draft={draft} template={template} cuts={cuts} player={player} cutMode={cutMode}
+            <Stage data={data} draft={draft} template={template} cuts={cuts} player={player} cutMode={cutMode} clock={clock} pro={desktop}
+              onTrim={(a, b) => update({ start: a, end: b })}
               onToggleWord={(w) => {
                 const manual = (draft.edits.cuts ?? []) as [number, number][];
                 const hit = manual.findIndex(([a, b]) => a <= w[0] + 0.01 && b >= w[1] - 0.01);
@@ -199,8 +244,8 @@ export default function ClipEditor() {
         </div>
 
         {desktop ? (
-          <div className="min-w-0">
-            <div className="depth sticky top-16 z-20 grid grid-cols-4 gap-1 rounded-2xl p-1.5">
+          <div className="no-scrollbar sticky top-16 max-h-[calc(100dvh-5rem)] min-w-0 overflow-y-auto pb-6">
+            <div className="depth sticky top-0 z-20 grid grid-cols-4 gap-1 rounded-2xl p-1.5">
               {TOOLS.map((tl) => (
                 <button key={tl.id} onClick={() => setTool(tl.id)} className={clsx("flex flex-col items-center gap-1 rounded-xl py-2 text-[11px] font-semibold transition", tool === tl.id ? "bg-brand/12 text-ink" : "text-ink-2 hover:bg-surface-2")}>
                   <tl.icon className={clsx("h-5 w-5", tool === tl.id && "text-brand")} weight={tool === tl.id ? "duotone" : "regular"} />{tl.label}
@@ -247,9 +292,9 @@ function EditorSkeleton() {
 }
 
 /* ------------------------------------------------------------------ preview + word timeline */
-function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord }: {
+function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord, clock, pro, onTrim }: {
   data: Payload; draft: Draft; template?: Template; cuts: [number, number][]; player: React.RefObject<PlayerHandle | null>;
-  cutMode: boolean; onToggleWord: (w: Word) => void;
+  cutMode: boolean; onToggleWord: (w: Word) => void; clock: React.RefObject<Clock>; pro: boolean; onTrim: (s: number, e: number) => void;
 }) {
   const { project, clip, preview } = data;
   const { usage } = useAuth();
@@ -262,6 +307,7 @@ function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord }: {
   const pEnd = ytMode ? draft.end : draft.end - off;
   const skip = useMemo(() => cuts.map(([a, b]) => [a - (ytMode ? 0 : off), b - (ytMode ? 0 : off)] as [number, number]), [cuts, off, ytMode]);
   const { t, playing, toggle, seekRel } = useClipClock(player, pStart, pEnd, skip);
+  clock.current = { t, playing, toggle, seekRel };
   const abs = draft.start + t;
   const aspect = ASPECT[draft.edits.aspect ?? "9:16"];
   const words = useMemo(() => {
@@ -325,7 +371,8 @@ function Stage({ data, draft, template, cuts, player, cutMode, onToggleWord }: {
         <input type="range" min={0} max={draft.end - draft.start} step={0.05} value={Math.min(t, draft.end - draft.start)} onChange={(e) => seekRel(+e.target.value)} className="flex-1" aria-label="Seek" />
         <span className="tabular w-20 text-right text-xs text-ink-2">{fmtTime(t)} / {fmtTime(draft.end - draft.start)}</span>
       </div>
-      <div ref={strip} className={clsx("no-scrollbar flex w-full max-w-2xl gap-1 overflow-x-auto rounded-2xl p-1.5", cutMode ? "bg-red-500/8 ring-1 ring-red-500/30" : "bg-surface-2")}>
+      {pro && <div className="w-full max-w-2xl"><Timeline window={data.window} start={draft.start} end={draft.end} words={data.words} cuts={cuts} clock={clock} onChange={onTrim} /></div>}
+      <div ref={strip} className={clsx("no-scrollbar flex w-full max-w-2xl gap-1 overflow-x-auto rounded-2xl p-1.5", cutMode ? "bg-red-500/8 ring-1 ring-red-500/30" : "bg-surface-2", pro && "xl:hidden")}>
         {words.map((w, i) => {
           const cut = cuts.some(([a, b]) => w[0] >= a - 0.01 && w[1] <= b + 0.01);
           const filler = data.fillers.some((f) => Math.abs(f[0] - w[0]) < 0.01);

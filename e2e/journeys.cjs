@@ -193,7 +193,8 @@ async function step(name, fn) {
     await shot(d, "24-project-dark");
   });
   await step("desktop editor", async () => {
-    await d.click('button:has-text("Edit") >> nth=0');
+    await d.locator("tbody tr").first().click();
+    await d.click('aside button:has-text("Editor")');
     await d.waitForSelector("video");
     await d.click('[aria-label="Play"]');
     await d.waitForTimeout(1600);

@@ -5,12 +5,13 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { BrandIcon, platformName } from "../components/BrandIcon";
 import { downloadUrl, postText, ShareButton } from "../components/ClipActions";
 import { ProjectCard, ProjectGridSkeleton, Thumb } from "../components/ProjectCard";
 import { ScheduleSheet } from "../components/ScheduleSheet";
-import { Badge, Button, Card, Empty, Input, PageHeader, Segmented, Sheet, Skeleton, useToast } from "../components/ui";
+import { useMembers } from "../components/ClipTable";
+import { Avatar, Badge, Button, Card, Empty, Input, PageHeader, Segmented, Sheet, Skeleton, useToast } from "../components/ui";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { fmtDuration } from "../lib/format";
@@ -91,7 +92,13 @@ const COLUMNS: ClipStatus[] = ["draft", "review", "changes", "approved", "schedu
 export function BoardPage() {
   const { clientId } = useAuth();
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["board", clientId], queryFn: () => api<{ clips: Clip[] }>(`/api/board${clientId ? `?client_id=${clientId}` : ""}`).then((r) => r.clips) });
+  const [sp, setSp] = useSearchParams();
+  const who = sp.get("mine") ? "me" : sp.get("assignee") ?? "";
+  const { data: members } = useMembers();
+  const q = useQuery({
+    queryKey: ["board", clientId, who],
+    queryFn: () => api<{ clips: Clip[] }>(`/api/board?${new URLSearchParams({ ...(clientId ? { client_id: clientId } : {}), ...(who ? { assignee: who } : {}) })}`).then((r) => r.clips),
+  });
   const move = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) => api(`/api/clips/${id}`, { method: "PATCH", json: { status } }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["board"] }),
@@ -100,12 +107,29 @@ export function BoardPage() {
   const by = useMemo(() => Object.fromEntries(COLUMNS.map((c) => [c, (q.data ?? []).filter((x) => x.status === c)])), [q.data]);
   return (
     <div>
-      <PageHeader title="Board" subtitle="Track every clip from draft to posted. Drag cards between columns." />
+      <PageHeader title="Board" subtitle="Track every clip from draft to posted. Drag cards between columns."
+        actions={
+          <div className="flex items-center gap-2">
+            <Segmented value={who === "me" ? "me" : who ? "other" : "all"} className="w-48"
+              onChange={(v) => setSp(v === "me" ? { mine: "1" } : {})}
+              options={[{ value: "all", label: "Everyone" }, { value: "me", label: "My tasks" }, ...(who && who !== "me" ? [{ value: "other" as const, label: "Filtered" }] : [])]} />
+            {(members?.length ?? 0) > 1 && (
+              <div className="hidden -space-x-2 md:flex">
+                {members!.map((m) => (
+                  <button key={m.user_id} title={m.name || m.email} onClick={() => setSp({ assignee: m.user_id })}
+                    className={clsx("rounded-full ring-2 ring-bg transition hover:z-10 hover:-translate-y-0.5", who === m.user_id && "ring-brand")}>
+                    <Avatar name={m.name || m.email} size={30} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        } />
       {q.isLoading ? <Skeleton className="h-96" /> : (
         <div className="no-scrollbar -mx-4 flex snap-x gap-3 overflow-x-auto px-4 pb-4 lg:mx-0 lg:px-0">
           {COLUMNS.map((col) => (
             <div key={col} onDragOver={(e) => e.preventDefault()} onDrop={() => drag && move.mutate({ id: drag, status: col })}
-              className="w-72 shrink-0 snap-start rounded-3xl border border-line bg-surface/60 p-2.5">
+              className="w-72 shrink-0 snap-start rounded-3xl border border-line bg-surface/60 p-2.5 2xl:w-auto 2xl:flex-1">
               <div className="mb-2 flex items-center justify-between px-1.5">
                 <Badge tone={STATUS_LABEL[col].tone}>{STATUS_LABEL[col].label}</Badge>
                 <span className="tabular text-xs text-ink-3">{by[col].length}</span>
@@ -121,7 +145,9 @@ export function BoardPage() {
                       <div className="min-w-0">
                         <div className="line-clamp-2 text-xs font-semibold">{c.title}</div>
                         <div className="mt-1 line-clamp-1 text-[11px] text-ink-3">{c.project_title}</div>
-                        <div className="mt-1 text-[11px] font-bold text-brand">{(c.score / 10).toFixed(1)} · {fmtDuration(c.duration)}</div>
+                        <div className="mt-1 flex items-center gap-1.5 text-[11px] font-bold text-brand">{(c.score / 10).toFixed(1)} · {fmtDuration(c.duration)}
+                          {c.assignee_id && members && (() => { const m = members.find((x) => x.user_id === c.assignee_id); return m ? <span className="ml-auto"><Avatar name={m.name || m.email} size={18} /></span> : null; })()}
+                        </div>
                       </div>
                     </Link>
                     <select value={c.status} onChange={(e) => move.mutate({ id: c.id, status: e.target.value })} className="mt-2 h-7 w-full rounded-lg border border-line bg-surface-2 px-1.5 text-[11px] lg:hidden">
@@ -170,6 +196,35 @@ export function CalendarPage() {
     queryFn: () => api<{ posts: PostT[]; ical_url: string }>(`/api/calendar?start=${range[0].toISOString()}&end=${range[1].toISOString()}${clientId ? `&client_id=${clientId}` : ""}`),
   });
   const tray = useQuery({ queryKey: ["tray", clientId], queryFn: () => api<{ clips: Clip[] }>(`/api/calendar/tray${clientId ? `?client_id=${clientId}` : ""}`).then((r) => r.clips) });
+  const qc = useQueryClient();
+  const [dragging, setDragging] = useState<{ kind: "post" | "clip"; id: string } | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const reschedule = useMutation({
+    mutationFn: ({ id, at }: { id: string; at: Date }) => api(`/api/calendar/${id}`, { method: "PATCH", json: { at: at.toISOString() } }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["calendar"] }); toast("Rescheduled", "ok"); },
+  });
+  const dropOn = (d: Date) => {
+    if (!dragging) return;
+    if (dragging.kind === "post") {
+      const p = posts.find((x) => x.id === dragging.id);
+      if (p) {
+        const old = new Date(p.at);
+        const at = new Date(d);
+        at.setHours(old.getHours(), old.getMinutes(), 0, 0);
+        reschedule.mutate({ id: p.id, at });
+      }
+    } else {
+      const c = (tray.data ?? []).find((x) => x.id === dragging.id);
+      if (c) {
+        const at = new Date(d);
+        at.setHours(19, 0, 0, 0);
+        setPick(at);
+        setTrayClip(c);
+      }
+    }
+    setDragging(null);
+    setOver(null);
+  };
   const days = view === "month" ? 42 : 7;
   const posts = q.data?.posts ?? [];
   const dayPosts = (d: Date) => posts.filter((p) => new Date(p.at).toDateString() === d.toDateString());
@@ -208,13 +263,16 @@ export function CalendarPage() {
                 const today = d.toDateString() === new Date().toDateString();
                 const dim = view === "month" && d.getMonth() !== anchor.getMonth();
                 return (
-                  <div key={i} className={clsx("depth group relative flex flex-col gap-1 rounded-2xl p-1.5", view === "week" ? "min-h-48" : "min-h-24", dim && "opacity-40", today && "ring-grad")}>
+                  <div key={i}
+                    onDragOver={(e) => { e.preventDefault(); setOver(d.toDateString()); }} onDragLeave={() => setOver(null)} onDrop={() => dropOn(d)}
+                    className={clsx("depth group relative flex flex-col gap-1 rounded-2xl p-1.5 transition", view === "week" ? "min-h-48" : "min-h-24", dim && "opacity-40", today && "ring-grad", over === d.toDateString() && "scale-[1.02] bg-brand/10 ring-2 ring-brand")}>
                     <div className="flex items-center justify-between px-0.5">
                       <span className={clsx("text-xs font-bold", today && "text-brand")}>{d.getDate()}</span>
                       <button onClick={() => { setPick(d); }} className="rounded-md p-0.5 text-ink-3 opacity-0 transition hover:bg-surface-2 group-hover:opacity-100" aria-label="Add post"><Plus className="h-3.5 w-3.5" /></button>
                     </div>
                     {dayPosts(d).map((p) => (
-                      <Link key={p.id} to={`/post/${p.id}`} className={clsx("flex items-center gap-1 rounded-lg px-1 py-0.5 text-[10px] font-medium transition hover:bg-surface-2", p.status === "posted" && "opacity-60")}>
+                      <Link key={p.id} to={`/post/${p.id}`} draggable={p.status !== "posted"} onDragStart={() => setDragging({ kind: "post", id: p.id })}
+                        className={clsx("flex items-center gap-1 rounded-lg px-1 py-0.5 text-[10px] font-medium transition hover:bg-surface-2", p.status === "posted" ? "opacity-60" : "cursor-grab")}>
                         <BrandIcon id={p.platform} size={14} rounded="rounded" />
                         <span className="truncate">{new Date(p.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} {p.clip?.title}</span>
                       </Link>
@@ -226,10 +284,11 @@ export function CalendarPage() {
           )}
         </div>
         <div>
-          <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-3">Ready to post</div>
+          <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-3">Ready to post <span className="hidden font-normal normal-case lg:inline">· drag onto a day</span></div>
           <div className="no-scrollbar flex gap-2 overflow-x-auto lg:flex-col">
             {(tray.data ?? []).map((c) => (
-              <button key={c.id} onClick={() => setTrayClip(c)} className="depth depth-lift flex w-60 shrink-0 items-center gap-2.5 rounded-2xl p-2 text-left lg:w-full">
+              <button key={c.id} onClick={() => setTrayClip(c)} draggable onDragStart={() => setDragging({ kind: "clip", id: c.id })}
+                className="depth depth-lift flex w-60 shrink-0 cursor-grab items-center gap-2.5 rounded-2xl p-2 text-left lg:w-full">
                 <div className="aspect-[9/16] w-10 shrink-0 overflow-hidden rounded-lg bg-black"><Thumb src={c.thumb_url} className="h-full w-full object-cover" /></div>
                 <div className="min-w-0"><div className="line-clamp-2 text-xs font-semibold">{c.title}</div><div className="text-[11px] text-brand">Tap to schedule</div></div>
               </button>

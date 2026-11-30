@@ -138,6 +138,7 @@ export function ExportBlock({ clip, projectId, full }: { clip: Clip; projectId?:
       <Button
         size="sm"
         className="w-full"
+        data-export-btn
         loading={exp.isPending}
         onClick={() =>
           exp.mutate(clip.id, {

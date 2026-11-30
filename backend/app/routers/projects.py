@@ -324,11 +324,13 @@ def recent_exports(client_id: str | None = None, ctx: Ctx = Depends(get_ctx)):
 
 
 @router.get("/board")
-def board(client_id: str | None = None, ctx: Ctx = Depends(get_ctx)):
-    """Kanban: clips by status across the workspace."""
+def board(client_id: str | None = None, assignee: str | None = None, ctx: Ctx = Depends(get_ctx)):
+    """Kanban: clips by status across the workspace (filter by client / assignee; assignee=me)."""
     q = select(Clip).join(Project).where(Project.workspace_id == ctx.ws.id, Project.status == "ready")
     if client_id:
         q = q.where(Project.client_id == client_id)
+    if assignee:
+        q = q.where(Clip.assignee_id == (ctx.user.id if assignee == "me" else assignee))
     rows = ctx.db.scalars(q.order_by(Clip.updated_at.desc()).limit(300)).all()
     return {"clips": [clip_out(c) | {"project_title": c.project.title, "client_id": c.project.client_id,
                                      "video_id": c.project.source_key if c.project.source_type == "youtube" else ""}

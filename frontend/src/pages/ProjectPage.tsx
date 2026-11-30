@@ -13,7 +13,8 @@ import { Badge, Button, Card, Empty, Segmented, Select, Skeleton, useToast } fro
 import { api, ApiError, downloadAuthed } from "../lib/api";
 import { isTeam, useAuth } from "../lib/auth";
 import { fmtDuration, fmtTime, scoreColor, slug } from "../lib/format";
-import { openUpgrade, useCountUp } from "../lib/hooks";
+import { openUpgrade, useCountUp, useMediaQuery } from "../lib/hooks";
+import { BulkBar, ClipTable, PreviewDrawer, useSelection } from "../components/ClipTable";
 import type { Clip, Project } from "../lib/types";
 import { copyText } from "../lib/clipboard";
 
@@ -44,9 +45,16 @@ export default function ProjectPage() {
   const [sort, setSort] = useState<"score" | "time">("score");
   const [q, setQ] = useState("");
   const [selecting, setSelecting] = useState(false);
-  const [sel, setSel] = useState<string[]>([]);
+  const mdUp = useMediaQuery("(min-width: 768px)");
+  const [view, setView] = useState<"grid" | "list">(() => {
+    try {
+      return (localStorage.getItem("ck_view") as "grid" | "list") || (window.innerWidth >= 1024 ? "list" : "grid");
+    } catch {
+      return "grid";
+    }
+  });
+  const [drawer, setDrawer] = useState<string | null>(null);
   const toast = useToast();
-  const qc = useQueryClient();
 
   const clips = useMemo(() => {
     let c = [...(p?.clips ?? [])];
@@ -55,16 +63,7 @@ export default function ProjectPage() {
     return c;
   }, [p?.clips, sort, q]);
 
-  const batch = useMutation({
-    mutationFn: () => api<{ clips: Clip[]; errors: { message: string }[] }>("/api/clips/export-batch", { method: "POST", json: { clip_ids: sel } }),
-    onSuccess: (r) => {
-      qc.invalidateQueries({ queryKey: ["project", id] });
-      setSelecting(false);
-      setSel([]);
-      if (r.errors.length) openUpgrade(r.errors[0].message);
-      else toast(`Exporting ${r.clips.length} clips`, "ok");
-    },
-  });
+  const { sel, setSel, toggle } = useSelection(clips.map((c) => c.id));
 
   if (isLoading) return <div className="space-y-4"><Skeleton className="h-10 w-2/3" /><div className="grid gap-4 sm:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-96" />)}</div></div>;
   if (error || !p) return <Empty icon={<WarningCircle className="h-8 w-8" />} title="Project not found" action={<Link to="/projects"><Button variant="secondary">Back to projects</Button></Link>} />;
@@ -108,32 +107,36 @@ export default function ProjectPage() {
                   <option value="score">Viral score</option>
                   <option value="time">Timeline</option>
                 </Select>
-                <Button size="sm" variant="secondary" className="h-10" onClick={() => { setSelecting(!selecting); setSel([]); }}>
-                  <CheckSquare className="h-4 w-4" /> {selecting ? "Cancel" : "Select"}
-                </Button>
+                {mdUp && (
+                  <Segmented value={view} onChange={(v) => { setView(v); try { localStorage.setItem("ck_view", v); } catch { /* ignore */ } }} className="w-44"
+                    options={[{ value: "grid", label: "Cards" }, { value: "list", label: "Table" }]} />
+                )}
+                {!mdUp && (
+                  <Button size="sm" variant="secondary" className="h-10" onClick={() => { setSelecting(!selecting); setSel([]); }}>
+                    <CheckSquare className="h-4 w-4" /> {selecting ? "Cancel" : "Select"}
+                  </Button>
+                )}
                 {exported > 0 && (
                   <Button size="sm" variant="secondary" className="h-10" onClick={() => downloadAuthed(`/api/projects/${p.id}/zip`, `${slug(p.title)}.zip`).catch((e) => toast(e.message, "error"))}>
                     <DownloadSimple className="h-4 w-4" /> ZIP ({exported})
                   </Button>
                 )}
+                {mdUp && <span className="ml-auto hidden text-xs text-ink-3 xl:block">Tip: Shift-click to select a range · ⌘A selects all</span>}
               </div>
-              <div className="stagger grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {clips.map((c, i) => (
-                  <ClipCard key={c.id} clip={c} project={p} rank={i + 1} selecting={selecting} selected={sel.includes(c.id)}
-                    onSelect={() => setSel((s) => (s.includes(c.id) ? s.filter((x) => x !== c.id) : [...s, c.id]))} />
-                ))}
-              </div>
-              {selecting && (
-                <div className="glass anim-sheet pb-safe fixed inset-x-0 bottom-0 z-40 border-t px-4 py-3 lg:left-[17rem]">
-                  <div className="mx-auto flex max-w-3xl items-center gap-3">
-                    <span className="text-sm font-semibold">{sel.length} selected</span>
-                    <Button size="sm" variant="ghost" onClick={() => setSel(clips.map((c) => c.id))}>All</Button>
-                    <Button className="ml-auto" disabled={!sel.length} loading={batch.isPending} onClick={() => batch.mutate()}>
-                      <MagicWand weight="fill" className="h-4 w-4" /> Export {sel.length || ""}
-                    </Button>
-                  </div>
+              {mdUp && view === "list" ? (
+                <div className={clsx("transition-[padding] duration-300", drawer && "lg:pr-[380px]")}>
+                  <ClipTable clips={clips} project={p} sel={sel} toggle={toggle} onOpen={(c) => setDrawer(c.id)} active={drawer ?? undefined} />
+                </div>
+              ) : (
+                <div className="stagger grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+                  {clips.map((c, i) => (
+                    <ClipCard key={c.id} clip={c} project={p} rank={i + 1} selecting={selecting || (mdUp && sel.length > 0)} selected={sel.includes(c.id)}
+                      onSelect={(shift) => toggle(c.id, shift)} />
+                  ))}
                 </div>
               )}
+              {(mdUp || selecting) && <BulkBar sel={sel} clips={clips} projectId={p.id} onClear={() => { setSel([]); setSelecting(false); }} />}
+              {mdUp && view === "list" && <PreviewDrawer clip={clips.find((c) => c.id === drawer) ?? null} project={p} onClose={() => setDrawer(null)} />}
             </>
           )}
           {tab === "repurpose" && <RepurposeTab p={p} />}
@@ -180,7 +183,7 @@ export function ScoreBadge({ score, className }: { score: number; className?: st
   );
 }
 
-function ClipCard({ clip, project, rank, selecting, selected, onSelect }: { clip: Clip; project: Project; rank: number; selecting: boolean; selected: boolean; onSelect: () => void }) {
+function ClipCard({ clip, project, rank, selecting, selected, onSelect }: { clip: Clip; project: Project; rank: number; selecting: boolean; selected: boolean; onSelect: (shift: boolean) => void }) {
   const qc = useQueryClient();
   const nav = useNavigate();
   const { workspace } = useAuth();
@@ -195,9 +198,15 @@ function ClipCard({ clip, project, rank, selecting, selected, onSelect }: { clip
   const st = STATUS_LABEL[clip.status];
 
   return (
-    <article className={clsx("tilt depth relative flex overflow-hidden rounded-3xl sm:flex-col", selected && "ring-2 ring-brand")}>
+    <article className={clsx("group/card tilt depth relative flex overflow-hidden rounded-3xl sm:flex-col", selected && "ring-2 ring-brand")}>
+      {!selecting && (
+        <button onClick={(e) => onSelect(e.shiftKey)} aria-label="Select clip"
+          className="absolute right-2.5 top-11 z-10 hidden rounded-lg bg-black/55 p-1 text-white opacity-0 transition group-hover/card:opacity-100 md:block">
+          <Square className="h-5 w-5" />
+        </button>
+      )}
       {selecting && (
-        <button onClick={onSelect} className="absolute inset-0 z-20" aria-label="Select clip">
+        <button onClick={(e) => onSelect(e.shiftKey)} className="absolute inset-0 z-20" aria-label="Select clip">
           <span className="absolute right-3 top-3 text-brand">{selected ? <CheckSquare weight="fill" className="h-7 w-7" /> : <Square className="h-7 w-7 text-white" />}</span>
         </button>
       )}

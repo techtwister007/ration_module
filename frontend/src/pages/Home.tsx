@@ -3,7 +3,7 @@ import {
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { TemplateSample } from "../components/CaptionOverlay";
 import { ProjectCard, ProjectGridSkeleton } from "../components/ProjectCard";
@@ -11,10 +11,12 @@ import { Button, Chip, Empty, Field, Progress, Segmented, Select, Switch, Textar
 import { api, ApiError, getWorkspace } from "../lib/api";
 import { isTeam, useAuth } from "../lib/auth";
 import { extractYouTubeUrl, fmtDuration, fmtTime } from "../lib/format";
-import { openUpgrade, useClients, useKits, useTemplates } from "../lib/hooks";
+import { openUpgrade, useClients, useKits, useMediaQuery, useTemplates } from "../lib/hooks";
 import { t } from "../lib/i18n";
 import type { Project, Usage, YtPreview } from "../lib/types";
 import { uploadFile } from "../lib/upload";
+
+const Dashboard = lazy(() => import("../components/Dashboard").then((m) => ({ default: m.Dashboard })));
 
 const LENGTHS = [
   { v: "auto", l: "Auto" }, { v: "short", l: "<30s" }, { v: "medium", l: "30–60s" }, { v: "long", l: "60–90s" }, { v: "xl", l: "90s–3m" },
@@ -67,6 +69,7 @@ export default function Home() {
   const [kit, setKit] = useState<string>("");
   const projects = useProjects();
   const team = isTeam(workspace);
+  const mdUp = useMediaQuery("(min-width: 768px)");
 
   useEffect(() => setClient(clientId ?? ""), [clientId]);
   useEffect(() => {
@@ -153,6 +156,17 @@ export default function Home() {
 
   return (
     <div className="space-y-10">
+      {team ? (
+        <section className="anim-rise flex flex-wrap items-end justify-between gap-3 pt-1">
+          <div>
+            <div className="text-sm text-ink-3">{new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</div>
+            <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
+              {(() => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; })()}, {user?.name?.split(" ")[0]} ✨
+            </h1>
+            <p className="text-sm text-ink-2">{workspace?.name}{clientId && clients ? ` · ${clients.find((c) => c.id === clientId)?.name ?? ""}` : " · all clients"}</p>
+          </div>
+        </section>
+      ) : (
       <section className="anim-rise pt-1 text-center lg:pt-4">
         <h1 className="text-[30px] font-extrabold leading-[1.1] tracking-tight sm:text-4xl lg:text-[52px]">
           {t("Turn long videos into")} <span className="text-grad">{t("viral shorts")}</span>
@@ -161,9 +175,10 @@ export default function Home() {
           AI finds the best moments, removes fillers, reframes to vertical and adds captions — in one click.
         </p>
       </section>
+      )}
 
       <section
-        className="depth ring-grad anim-rise mx-auto max-w-3xl rounded-[28px] p-3 sm:p-4"
+        className={clsx("depth ring-grad anim-rise rounded-[28px] p-3 sm:p-4", team ? "max-w-none" : "mx-auto max-w-3xl")}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -323,6 +338,13 @@ export default function Home() {
         )}
       </section>
 
+      {(team || (mdUp && list.length > 0)) && (
+        <section>
+          <h2 className="mb-4 text-lg font-bold">{team ? "Today" : "Overview"}</h2>
+          <Suspense fallback={<div className="skeleton h-40 rounded-2xl" />}><Dashboard /></Suspense>
+        </section>
+      )}
+
       <section>
         <div className="mb-4 flex items-end justify-between">
           <h2 className="text-lg font-bold">{t("Recent projects")}</h2>
@@ -331,8 +353,8 @@ export default function Home() {
         {projects.isLoading ? (
           <ProjectGridSkeleton />
         ) : list.length ? (
-          <div className="stagger grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {list.slice(0, 6).map((p) => (
+          <div className="stagger grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+            {list.slice(0, mdUp ? 8 : 6).map((p) => (
               <ProjectCard key={p.id} p={p} clientName={p.client_id ? clientMap[p.client_id]?.name : undefined} clientColor={p.client_id ? clientMap[p.client_id]?.color : undefined}
                 onDelete={(x) => confirm(`Delete "${x.title}" and its clips?`) && del.mutate(x)} />
             ))}

@@ -18,7 +18,7 @@ from .config import get_settings
 from .db import SessionLocal, init_db
 from .deps import membership
 from .models import Clip, Member, Notification, Project, User
-from .routers import admin, auth, billing, calendar, clips, projects, team
+from .routers import admin, auth, billing, calendar, clips, insights, projects, team
 from .storage import get_storage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -41,7 +41,8 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_list, allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
-for r in (auth.router, team.router, projects.router, clips.router, calendar.router, billing.router, admin.router):
+for r in (auth.router, team.router, projects.router, insights.router, clips.router, calendar.router, billing.router,
+          admin.router):
     app.include_router(r)
 
 

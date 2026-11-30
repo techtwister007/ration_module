@@ -1,6 +1,6 @@
 import {
   Bell, Buildings, CalendarDots, CaretUpDown, Check, Crown, DotsThreeOutline, DownloadSimple, FilmStrip, FolderSimple,
-  House, Kanban, Moon, Palette, Plus, ShieldStar, Sparkle, Sun, User, UsersThree, X,
+  House, Kanban, Keyboard, MagnifyingGlass, Moon, Palette, Plus, ShieldStar, SidebarSimple, Sparkle, Sun, User, UsersThree, X,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
@@ -9,7 +9,8 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { canAdmin, isTeam, useAuth } from "../lib/auth";
 import { timeAgo } from "../lib/format";
-import { useClients, useInstall } from "../lib/hooks";
+import { useClients, useInstall, useMediaQuery } from "../lib/hooks";
+import { CommandPalette, ShortcutsHelp } from "./CommandPalette";
 import { t } from "../lib/i18n";
 import { useLiveUpdates } from "../lib/live";
 import { applyTheme, getTheme, type ThemeMode } from "../lib/theme";
@@ -105,6 +106,21 @@ function WorkspaceSwitcher() {
           </MenuItem>
         </>
       )}
+    </Menu>
+  );
+}
+
+function WorkspaceSwitcherCompact() {
+  const { workspaces, workspace, switchWorkspace } = useAuth();
+  const nav = useNavigate();
+  if (workspaces.length < 2) return null;
+  return (
+    <Menu align="left" trigger={<button className="flex h-9 items-center gap-2 rounded-xl border border-line bg-surface-2/70 px-2 text-sm font-medium"><Avatar name={workspace?.name ?? "?"} size={22} color={workspace?.white_label?.color} /><span className="max-w-[8rem] truncate">{workspace?.name}</span><CaretUpDown className="h-3.5 w-3.5 text-ink-3" /></button>}>
+      {(close) => workspaces.map((w) => (
+        <MenuItem key={w.id} active={w.id === workspace?.id} onClick={() => { close(); switchWorkspace(w.id).then(() => nav("/")); }}>
+          <Avatar name={w.name} size={22} color={w.white_label?.color} /><span className="flex-1 truncate">{w.name}</span>
+        </MenuItem>
+      ))}
     </Menu>
   );
 }
@@ -262,6 +278,27 @@ export function Shell({ children }: { children: ReactNode }) {
   const [upgrade, setUpgrade] = useState<string | null>(null);
   const [more, setMore] = useState(false);
   const [iosHelp, setIosHelp] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [help, setHelp] = useState(false);
+  const lgUp = useMediaQuery("(min-width: 1024px)");
+  const xlUp = useMediaQuery("(min-width: 1280px)");
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("ck_sidebar") === "rail";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCollapsed = () => {
+    setCollapsed((c) => {
+      try {
+        localStorage.setItem("ck_sidebar", c ? "full" : "rail");
+      } catch {
+        /* ignore */
+      }
+      return !c;
+    });
+  };
   useLiveUpdates(useCallback((n: number) => setUnread(n), [setUnread]));
 
   useEffect(() => {
@@ -275,58 +312,61 @@ export function Shell({ children }: { children: ReactNode }) {
 
   const items = NAV.filter((n) => (!n.team || isTeam(workspace)) && (!n.admin || user?.is_admin) && !(n.to === "/team" && !canAdmin(role) && false));
   const immersive = /^\/clips\//.test(loc.pathname);
+  const wide = /^\/(board|calendar|projects|admin|clips|$)/.test(loc.pathname) || loc.pathname === "/";
   const doInstall = async () => {
     if (ios) setIosHelp(true);
     else await install();
   };
 
+  // tablets get an icon rail; desktop can collapse to it; the editor auto-collapses below 1280px for space
+  const rail = !lgUp || collapsed || (immersive && !xlUp);
   return (
-    <div className="min-h-dvh lg:pl-[17rem]">
-      {/* desktop sidebar */}
-      <aside className="glass fixed inset-y-0 left-0 z-30 hidden w-[17rem] flex-col border-r p-4 lg:flex">
-        <Link to="/" className="mb-5 px-2" viewTransition>
-          <Logo />
+    <div className={clsx("min-h-dvh transition-[padding] duration-300", rail ? "md:pl-[76px]" : "md:pl-[76px] lg:pl-[17rem]")}>
+      {/* tablet rail / desktop sidebar */}
+      <aside className={clsx("glass fixed inset-y-0 left-0 z-30 hidden flex-col border-r transition-[width] duration-300 md:flex", rail ? "w-[76px] items-center px-2 py-4" : "w-[17rem] p-4")}>
+        <Link to="/" className={clsx("mb-5", rail ? "" : "px-2")} viewTransition aria-label="Home">
+          {rail ? <img src="/favicon.svg" width={34} height={34} alt="" className="drop-shadow-[0_6px_14px_rgba(168,85,247,0.45)]" /> : <Logo />}
         </Link>
-        <WorkspaceSwitcher />
+        {!rail && <WorkspaceSwitcher />}
         <button
           onClick={() => nav("/", { state: { focus: Date.now() }, viewTransition: true })}
-          className="grad-brand btn-3d sheen mt-4 mb-4 flex h-11 items-center justify-center gap-2 rounded-xl text-sm font-semibold text-white"
+          title={t("Create new")}
+          className={clsx("grad-brand btn-3d sheen mb-4 flex items-center justify-center gap-2 rounded-xl text-sm font-semibold text-white", rail ? "h-11 w-11" : "mt-4 h-11")}
         >
-          <Plus weight="bold" className="h-4 w-4" /> {t("Create new")}
+          <Plus weight="bold" className="h-4 w-4" /> {!rail && t("Create new")}
         </button>
-        <nav className="-mx-1 flex flex-1 flex-col gap-0.5 overflow-y-auto px-1">
+        <button onClick={() => setPalette(true)} title="Search (⌘K)"
+          className={clsx("mb-3 flex items-center gap-2 rounded-xl border border-line bg-surface-2/70 text-sm text-ink-3 transition hover:text-ink", rail ? "h-10 w-10 justify-center" : "h-10 px-3")}>
+          <MagnifyingGlass className="h-4 w-4" />{!rail && <><span className="flex-1 text-left">Search & commands</span><kbd className="rounded-md border border-line px-1.5 text-[10px]">⌘K</kbd></>}
+        </button>
+        <nav className={clsx("flex flex-1 flex-col gap-0.5 overflow-y-auto", rail ? "items-center" : "-mx-1 px-1")}>
           {items.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              end={n.end}
-              viewTransition
-              className={({ isActive }) =>
-                clsx(
-                  "group flex h-10 items-center gap-3 rounded-xl px-3 text-sm font-medium transition",
-                  isActive ? "depth text-ink" : "text-ink-2 hover:bg-surface-2/70 hover:text-ink",
-                )
-              }
-            >
+            <NavLink key={n.to} to={n.to} end={n.end} viewTransition title={t(n.label)}
+              className={({ isActive }) => clsx("group flex h-10 items-center gap-3 rounded-xl text-sm font-medium transition",
+                rail ? "w-11 justify-center" : "px-3", isActive ? "depth text-ink" : "text-ink-2 hover:bg-surface-2/70 hover:text-ink")}>
               {({ isActive }) => (
                 <>
-                  <n.icon className={clsx("h-5 w-5 transition", isActive && "text-brand")} weight={isActive ? "duotone" : "regular"} />
-                  {t(n.label)}
+                  <n.icon className={clsx("h-5 w-5 shrink-0 transition", isActive && "text-brand")} weight={isActive ? "duotone" : "regular"} />
+                  {!rail && t(n.label)}
                 </>
               )}
             </NavLink>
           ))}
         </nav>
-        <div className="mt-3 space-y-2 border-t border-line pt-3">
-          {canInstall && (
+        <div className={clsx("mt-3 space-y-2 border-t border-line pt-3", rail && "flex flex-col items-center")}>
+          {canInstall && !rail && (
             <button onClick={doInstall} className="flex h-10 w-full items-center gap-3 rounded-xl px-3 text-sm text-ink-2 hover:bg-surface-2">
               <DownloadSimple className="h-5 w-5" /> Install app
             </button>
           )}
-          <ThemeToggle />
-          <div className="flex items-center justify-between px-1 pt-1">
-            <UsagePill />
-          </div>
+          <ThemeToggle compact={rail} />
+          {lgUp && (
+            <button onClick={toggleCollapsed} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              className={clsx("flex items-center gap-3 rounded-xl text-sm text-ink-2 transition hover:bg-surface-2 hover:text-ink", rail ? "p-2" : "h-10 w-full px-3")}>
+              {collapsed ? <SidebarSimple className="h-5 w-5" /> : <><SidebarSimple weight="fill" className="h-5 w-5" /> Collapse</>}
+            </button>
+          )}
+          {!rail && <div className="flex items-center justify-between px-1 pt-1"><UsagePill /></div>}
         </div>
       </aside>
 
@@ -335,23 +375,26 @@ export function Shell({ children }: { children: ReactNode }) {
       {/* top bar */}
       {!immersive && (
         <header className="glass pt-safe sticky top-0 z-30 border-b">
-          <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4 lg:px-8">
-            <Link to="/" className="lg:hidden" viewTransition>
+          <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-2 px-4 lg:px-8">
+            <Link to="/" className="md:hidden" viewTransition>
               <Logo size={28} />
             </Link>
-            <div className="hidden lg:block">
+            <div className="hidden items-center gap-2 md:flex">
+              {rail && <WorkspaceSwitcherCompact />}
               <ClientSwitcher />
             </div>
             <div className="flex items-center gap-1">
-              <div className="lg:hidden">
+              <div className="md:hidden">
                 <ClientSwitcher />
               </div>
-              <span className="hidden sm:inline-flex lg:hidden">
+              <button onClick={() => setPalette(true)} className="rounded-xl p-2 text-ink-2 hover:bg-surface-2 md:hidden" aria-label="Search"><MagnifyingGlass className="h-5 w-5" /></button>
+              <span className={clsx("hidden sm:inline-flex", !rail && "lg:hidden")}>
                 <UsagePill />
               </span>
+              <button onClick={() => setHelp(true)} className="hidden rounded-xl p-2 text-ink-2 hover:bg-surface-2 lg:block" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><Keyboard className="h-5 w-5" /></button>
               <ThemeToggle compact />
               <NotificationsButton />
-              <Link to="/account" className="ml-1 hidden lg:block" aria-label="Account">
+              <Link to="/account" className="ml-1 hidden md:block" aria-label="Account">
                 <Avatar name={user?.name || user?.email || "?"} size={32} />
               </Link>
             </div>
@@ -359,11 +402,13 @@ export function Shell({ children }: { children: ReactNode }) {
         </header>
       )}
 
-      <main className={clsx("mx-auto w-full max-w-6xl px-4 lg:px-8", immersive ? "" : "pb-32 pt-5 lg:pb-14 lg:pt-8")}>{children}</main>
+      <main className={clsx("mx-auto w-full px-4 lg:px-8", wide ? "max-w-[1600px]" : "max-w-6xl", immersive ? "" : "pb-32 pt-5 md:pb-14 lg:pt-8")}>{children}</main>
+      <CommandPalette open={palette} onClose={() => setPalette(false)} onOpen={() => setPalette(true)} onHelp={() => setHelp(true)} />
+      <ShortcutsHelp open={help} onClose={() => setHelp(false)} />
 
       {/* mobile bottom nav */}
       {!immersive && (
-        <nav className="glass pb-safe fixed inset-x-0 bottom-0 z-30 border-t lg:hidden">
+        <nav className="glass pb-safe fixed inset-x-0 bottom-0 z-30 border-t md:hidden">
           <div className="mx-auto grid h-16 max-w-md grid-cols-5 items-center">
             <MobileTab to="/" label="Home" icon={House} end />
             <MobileTab to="/projects" label="Projects" icon={FolderSimple} />

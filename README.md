@@ -49,6 +49,20 @@ Render engine output (cover frame, brand logo, filler cut, keyword colors, CTA e
   - data export and account deletion
   - NPS feedback
 
+### Tablet & desktop (power users and agencies)
+- **Responsive shell:** bottom nav on phones, an **icon rail on tablets**, and a full sidebar on desktop. The sidebar collapses, and the editor collapses it automatically to gain space. Pages widen up to 1600px on large screens.
+- **⌘K / Ctrl+K command palette:** jump to any project, page, client or workspace, or run actions.
+- **Keyboard shortcuts:** `G` then a letter navigates, `N` starts a new project, `?` opens the shortcut help.
+- **Dashboard:** stats, review queue, my tasks, next 7 days of posts, client usage bars, team workload, activity and processing status.
+- **Project table view:** score, status, assignee and export per row. Shift-click ranges and ⌘A select clips. A **bulk bar** handles export, status, assign, **bulk schedule** (spreads clips N per day at chosen times) and ZIP of the selection. A **preview drawer** shows a clip without leaving the list.
+- **Pro editor:**
+  - 3 panes on large screens: **transcript** (click to seek, shift-select words, cut, set start/end), preview + **draggable timeline** (handles snap to words, cut regions, playhead), and tools.
+  - Shortcuts: Space, ←/→, `[` `]`, Delete, ⌘E, ⌘Z, 1–8.
+- **Board:** filter by assignee or *My tasks*, avatars on cards, wide columns. **Calendar:** drag posts between days to reschedule; drag clips from the tray onto a day.
+
+![Desktop](docs/screenshots/desktop-tour.jpg)
+![Tablet](docs/screenshots/tablet-tour.jpg)
+
 ### Agencies & teams
 - **Team workspaces** with roles (owner/admin/editor), email invites and a workspace switcher.
 - **Clients:** each has its own brand kit, monthly video limit and calendar, plus a client switcher in the header.
@@ -101,9 +115,10 @@ YouTube blocks most cloud/datacenter IPs ("confirm you're not a bot").
 
 ## Testing
 ```bash
-cd backend && python -m pytest -q                       # 21 tests, offline (API, quotas, render, agency, AI tools mocked)
+cd backend && python -m pytest -q                       # 22 tests, offline (API, quotas, render, agency, AI tools mocked)
 ./scripts/demo.sh &                                     # then, with Playwright available:
-node e2e/journeys.cjs /tmp/shots data/demo/sample.mp4   # 15 real-browser journeys: creator (phone), agency (desktop), client portal, owner
+node e2e/journeys.cjs /tmp/shots data/demo/sample.mp4        # 15 journeys: creator (phone), agency (desktop), client portal, owner
+node e2e/journeys-large.cjs /tmp/shots data/demo/sample.mp4  # 12 journeys: agency power user at 1440/1920, creator on iPad portrait + landscape
 python bench/benchmark.py --links my_links.txt --sources ytdlp --captions ytdlp --transcribe groq   # compare providers on real links
 ```
 
