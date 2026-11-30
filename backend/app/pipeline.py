@@ -1,9 +1,15 @@
-"""The two jobs: ANALYZE (find clips, no video download) and EXPORT (download only
-the clip's section, reframe, caption, render)."""
+"""Background jobs:
+  ANALYZE   find clips (no video download)
+  EXPORT    download only the clip's section, edit, brand, render
+  PREVIEW   cheap 360p section so the editor can show a true 9:16 preview of YouTube clips
+  REPURPOSE chapters / SEO / posts / quotes from the transcript
+"""
 import json
 import logging
 import re
 import shutil
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import delete, select
@@ -11,11 +17,13 @@ from sqlalchemy import delete, select
 from .config import get_settings
 from .db import SessionLocal
 from .engine import media
-from .engine.render import render_clip
-from .models import Clip, Project, Transcript, UsageEvent, User
+from .engine.edit import detect_fillers, detect_silences, merge, words_to_cuts
+from .engine.render import Brand, RenderOpts, render_clip
+from .models import BrandKit, Clip, Member, Project, Transcript, UsageEvent, Workspace
+from .notify import notify
 from .plans import plan_of
 from .providers import registry
-from .providers.ai import LENGTHS
+from .providers.ai import LENGTHS, fmt_ts, repurpose_pack, transcript_lines
 from .providers.base import ClipSuggestion, Meta, ProviderFailed, Word
 from .providers.youtube import canonical_url
 from .storage import get_storage, work_dir
@@ -33,8 +41,12 @@ def _set(db, obj, **kw):
     db.commit()
 
 
-def upload_path(project: Project) -> Path:
-    return get_storage().path(f"uploads/{project.user_id}/{project.source_key}")
+def upload_path(p: Project) -> Path:
+    return get_storage().path(f"uploads/{p.workspace_id}/{p.source_key}")
+
+
+def _friendly(e: Exception, default: str) -> str:
+    return str(e)[:1000] if isinstance(e, (UserFacingError, ProviderFailed, media.MediaError)) else default
 
 
 # ------------------------------------------------------------------ helpers
@@ -43,7 +55,6 @@ def words_in(words: list[Word], a: float, b: float) -> list[Word]:
 
 
 def snap(sugg: ClipSuggestion, words: list[Word], lo: float, hi: float, limit: float) -> ClipSuggestion | None:
-    """Snap to word boundaries, prefer sentence ends, enforce length range."""
     if not words:
         return None
     a, b = max(0.0, sugg.start), min(sugg.end, limit)
@@ -58,8 +69,7 @@ def snap(sugg: ClipSuggestion, words: list[Word], lo: float, hi: float, limit: f
     ends = [w for w in words if a + lo * 0.6 <= w[1] <= b + 2.5]
     if ends:
         sentence_ends = [w for w in ends if re.search(r"[.!?।]$", w[2])]
-        pool = sentence_ends or ends
-        b = min(pool, key=lambda w: abs(w[1] - b))[1]
+        b = min(sentence_ends or ends, key=lambda w: abs(w[1] - b))[1]
     if b - a < 3:
         return None
     sugg.start, sugg.end = round(a, 2), round(b + 0.15, 2)
@@ -69,51 +79,59 @@ def snap(sugg: ClipSuggestion, words: list[Word], lo: float, hi: float, limit: f
 def dedupe(cands: list[ClipSuggestion], n: int) -> list[ClipSuggestion]:
     out: list[ClipSuggestion] = []
     for c in sorted(cands, key=lambda c: -c.score):
-        overlap = any(min(c.end, o.end) - max(c.start, o.start) > 0.35 * (c.end - c.start) for o in out)
-        if not overlap:
+        if not any(min(c.end, o.end) - max(c.start, o.start) > 0.35 * (c.end - c.start) for o in out):
             out.append(c)
         if len(out) >= n:
             break
     return out
 
 
+def project_words(db, p: Project) -> list[Word]:
+    tr = db.get(Transcript, p.source_key) or db.get(Transcript, f"p:{p.id}")
+    return [tuple(w) for w in tr.words] if tr else []
+
+
+def _members(db, ws_id: str) -> list[str]:
+    return [m.user_id for m in db.scalars(select(Member).where(Member.workspace_id == ws_id))]
+
+
 # ------------------------------------------------------------------ ANALYZE
 def analyze(project_id: str) -> None:
     db = SessionLocal()
+    t_start = time.time()
     try:
         p = db.get(Project, project_id)
         if not p:
             return
-        user = db.get(User, p.user_id)
-        plan = plan_of(user)
+        ws = db.get(Workspace, p.workspace_id)
+        plan = plan_of(ws)
         trial = plan.id == "trial"
         opts = p.options or {}
+        kit = db.get(BrandKit, p.brand_kit_id) if p.brand_kit_id else None
         _set(db, p, status="processing", stage="Fetching video details", progress=5, error="")
 
         meta = Meta(video_id=p.source_key, title=p.title, duration_s=p.duration_s, language=p.language)
         if p.source_type == "youtube":
             url = canonical_url(p.source_key)
             meta, _ = registry.run_chain("metadata_providers", "metadata", lambda pr: pr.metadata(url, p.source_key),
-                                         trial=trial)
+                                         trial=trial, ws=ws.id)
             _set(db, p, title=meta.title[:300] or p.title, channel=meta.channel[:200],
-                 thumbnail_url=meta.thumbnail_url, duration_s=meta.duration_s)
+                 thumbnail_url=meta.thumbnail_url or p.thumbnail_url, duration_s=meta.duration_s)
         else:
             info = media.probe(upload_path(p))
             meta.duration_s = info["duration"]
-            _set(db, p, duration_s=info["duration"])
-            thumb_key = f"thumbs/{p.id}.jpg"
+            thumb_key = f"thumbs/{ws.id}/{p.id}.jpg"
             media.thumbnail(upload_path(p), get_storage().path(thumb_key), at=min(3, info["duration"] / 2))
-            _set(db, p, thumbnail_url=f"/api/files/{thumb_key}")
+            _set(db, p, duration_s=info["duration"], thumbnail_url=thumb_key)
 
-        # processing timeframe (user-chosen, then clamped to the plan's max length)
-        dur = float(meta.duration_s or 0)  # 0 = unknown (metadata provider gave none)
+        dur = float(meta.duration_s or 0)
         t_from = float(opts.get("from") or 0)
         t_to = min(float(opts.get("to") or 0) or dur or 1e9, t_from + plan.max_minutes * 60, dur or 1e9)
         full = t_from <= 1 and (dur == 0 or t_to >= dur - 1)
 
         lang = opts.get("language") or meta.language or "auto"
         _set(db, p, stage="Getting transcript", progress=20)
-        words, tsrc = _get_transcript(db, p, meta, lang, trial, t_from, t_to, full)
+        words, tsrc = _get_transcript(db, p, ws, lang, trial, t_from, t_to, full)
         words = words_in(words, t_from, t_to)
         if len(words) < 10:
             raise UserFacingError("We couldn't find enough speech in this video to make clips.")
@@ -123,37 +141,41 @@ def analyze(project_id: str) -> None:
         n = int(opts.get("max_clips") or 10)
         chars = sum(len(w[2]) + 1 for w in words)
         sugg, _ = registry.run_chain("clip_pickers", "pick", lambda pr: pr.pick(words, meta, {**opts, "max_clips": n}),
-                                     trial=trial, ctx={"chars": chars})
-        snapped = [s for s in (snap(x, words, lo, hi, t_to) for x in sugg) if s]
-        snapped = [s for s in snapped if s.start >= t_from - 1]
+                                     trial=trial, ctx={"chars": chars}, ws=ws.id)
+        snapped = [s for s in (snap(x, words, lo, hi, t_to) for x in sugg) if s and s.start >= t_from - 1]
         final = dedupe(snapped, n)
         if not final:
             raise UserFacingError("No good moments found. Try a different clip length or timeframe.")
 
         _set(db, p, stage="Preparing clips", progress=90)
         db.execute(delete(Clip).where(Clip.project_id == p.id))
+        template = opts.get("template") or (kit.template if kit else "karaoke")
+        aspect = opts.get("aspect") or (kit.aspect if kit else "9:16")
         for s in final:
+            edits = {"template": template, "aspect": aspect, "layout": opts.get("layout", "auto"),
+                     "show_hook": bool(s.hook), "keywords": s.keywords, "brand": bool(kit)}
+            if opts.get("remove_fillers"):
+                edits["remove_fillers"] = True
             db.add(Clip(project_id=p.id, start=s.start, end=s.end, title=s.title or "Untitled clip", hook=s.hook,
-                        reason=s.reason, score=s.score, hashtags=s.hashtags, caption_text=s.caption,
-                        edits={"template": opts.get("template", "karaoke"), "aspect": opts.get("aspect", "9:16"),
-                               "layout": "auto", "show_hook": bool(s.hook)}))
+                        reason=s.reason, score=s.score, hashtags=s.hashtags, caption_text=s.caption, edits=edits))
         _set(db, p, status="ready", stage="Done", progress=100)
+        took = time.time() - t_start
+        notify([p.user_id], "project_ready", f"✨ {len(final)} clips ready", p.title[:120], f"/projects/{p.id}",
+               email=took > 90)
     except Exception as e:
         log.exception("analyze failed")
         db.rollback()
         p = db.get(Project, project_id)
-        msg = str(e) if isinstance(e, (UserFacingError, ProviderFailed, media.MediaError)) else \
-            "Something went wrong while processing. Please try again."
         if p:
-            p.status, p.stage, p.error = "failed", "Failed", msg[:1000]
-            # refund the video quota on failure
-            db.execute(delete(UsageEvent).where(UsageEvent.ref_id == p.id, UsageEvent.kind == "video"))
+            p.status, p.stage, p.error = "failed", "Failed", _friendly(e, "Something went wrong. Please try again.")
+            db.execute(delete(UsageEvent).where(UsageEvent.ref_id == p.id, UsageEvent.kind == "video"))  # refund
             db.commit()
+            notify([p.user_id], "project_failed", "We couldn't process a video", p.error[:200], f"/projects/{p.id}")
     finally:
         db.close()
 
 
-def _get_transcript(db, p: Project, meta: Meta, lang: str, trial: bool, t_from: float, t_to: float,
+def _get_transcript(db, p: Project, ws: Workspace, lang: str, trial: bool, t_from: float, t_to: float,
                     full: bool) -> tuple[list[Word], str]:
     cached = db.get(Transcript, p.source_key) or db.get(Transcript, f"p:{p.id}")
     if cached and cached.words:
@@ -165,22 +187,21 @@ def _get_transcript(db, p: Project, meta: Meta, lang: str, trial: bool, t_from: 
     src, language = "", lang
     if p.source_type == "youtube":
         url = canonical_url(p.source_key)
-        res, _ = registry.run_chain("caption_providers", "captions",
-                                    lambda pr: pr.captions(url, p.source_key, lang), trial=trial, allow_none=True)
+        res, _ = registry.run_chain("caption_providers", "captions", lambda pr: pr.captions(url, p.source_key, lang),
+                                    trial=trial, allow_none=True, ws=ws.id)
         if res and res.words:
             words, src, language = res.words, "captions", res.language or lang
         else:
             if trial and get_settings().trial_captions_only:
-                raise UserFacingError("Free trial supports videos with captions. Upload the file or upgrade.")
+                raise UserFacingError("The free trial supports videos with captions. Upload the file or upgrade.")
             tmp = work_dir("audio", p.id)
-            audio, _ = registry.run_chain("video_sources", "audio", lambda pr: pr.audio(url, tmp), trial=trial)
-            words, src, language = _stt(audio, tmp, lang, trial, t_from, t_to, full)
+            audio, _ = registry.run_chain("video_sources", "audio", lambda pr: pr.audio(url, tmp), trial=trial, ws=ws.id)
+            words, src, language = _stt(audio, tmp, lang, trial, t_from, t_to, full, ws.id)
             shutil.rmtree(tmp, ignore_errors=True)
     else:
         tmp = work_dir("audio", p.id)
-        words, src, language = _stt(upload_path(p), tmp, lang, trial, t_from, t_to, full)
+        words, src, language = _stt(upload_path(p), tmp, lang, trial, t_from, t_to, full, ws.id)
         shutil.rmtree(tmp, ignore_errors=True)
-
     if language and language != "auto":
         p.language = language
     if words:
@@ -190,42 +211,54 @@ def _get_transcript(db, p: Project, meta: Meta, lang: str, trial: bool, t_from: 
     return words, src
 
 
-def _stt(src: Path, tmp: Path, lang: str, trial: bool, t_from: float, t_to: float, full: bool):
+def _stt(src: Path, tmp: Path, lang: str, trial: bool, t_from: float, t_to: float, full: bool, ws: str):
     audio = media.extract_audio(src, tmp / "speech.mp3", None if full else t_from, None if full else t_to)
-    res = registry.transcribe(audio, lang, trial)
+    res = registry.transcribe(audio, lang, trial, ws)
     off = 0.0 if full else t_from
-    words = [(w[0] + off, w[1] + off, w[2]) for w in res.words]
-    return words, res.source or "stt", res.language or lang
+    return [(w[0] + off, w[1] + off, w[2]) for w in res.words], res.source or "stt", res.language or lang
 
 
-# ------------------------------------------------------------------ EXPORT
-def _section_for(p: Project, clip: Clip, plan, trial: bool) -> tuple[Path, float]:
-    """Return (file, file_start_in_source). Reuses a cached section when it covers the clip."""
+# ------------------------------------------------------------------ sections
+def _section_for(p: Project, clip: Clip, height: int, trial: bool, ws: str) -> tuple[Path, float]:
+    """(file, file_start_in_source). Reuses any cached section that covers the clip at >= height."""
     if p.source_type == "upload":
         if not upload_path(p).exists():
             raise UserFacingError("The original upload has expired. Please upload the video again.")
         return upload_path(p), 0.0
     s = get_settings()
     d = work_dir("sections", p.id)
-    meta_f = d / f"{clip.id}.json"
-    if meta_f.exists():
+    for meta_f in sorted(d.glob(f"{clip.id}*.json")):
         m = json.loads(meta_f.read_text())
         f = Path(m["file"])
-        if f.exists() and m["start"] <= clip.start and m["end"] >= clip.end and m["height"] >= plan.max_height:
+        if f.exists() and m["start"] <= clip.start + 0.01 and m["end"] >= clip.end - 0.01 and m["height"] >= height:
             return f, m["start"]
     a = max(0.0, clip.start - s.section_padding_s)
     b = min(p.duration_s or clip.end + s.section_padding_s, clip.end + s.section_padding_s)
-    tmp = work_dir("sections", p.id, clip.id + "_tmp")
+    tmp = work_dir("sections", p.id, f"{clip.id}_{height}_tmp")
     url = canonical_url(p.source_key)
     (f, actual_start), _ = registry.run_chain(
-        "video_sources", "section", lambda pr: pr.section(url, a, b, plan.max_height, tmp), trial=trial)
-    final = d / f"{clip.id}{f.suffix or '.mp4'}"
+        "video_sources", "section", lambda pr: pr.section(url, a, b, height, tmp), trial=trial, ws=ws)
+    final = d / f"{clip.id}_{height}{f.suffix or '.mp4'}"
     shutil.move(str(f), final)
     shutil.rmtree(tmp, ignore_errors=True)
-    meta_f.write_text(json.dumps({"file": str(final), "start": actual_start, "end": b, "height": plan.max_height}))
+    (d / f"{clip.id}_{height}.json").write_text(json.dumps({"file": str(final), "start": actual_start, "end": b,
+                                                            "height": height}))
     return final, actual_start
 
 
+def clip_cuts(words_abs: list[Word], clip: Clip) -> list[list[float]]:
+    """Absolute-time cuts from the clip's edit state (fillers, silences, deleted words)."""
+    ed = clip.edits or {}
+    ws_in = words_in(words_abs, clip.start, clip.end)
+    cuts = [list(c) for c in (ed.get("cuts") or [])]
+    if ed.get("remove_fillers"):
+        cuts += words_to_cuts(ws_in, detect_fillers(ws_in, bool(ed.get("aggressive_fillers"))))
+    if ed.get("remove_silences"):
+        cuts += detect_silences(ws_in, clip.start, clip.end, float(ed.get("silence_gap") or 0.7))
+    return merge(cuts, clip.start, clip.end)
+
+
+# ------------------------------------------------------------------ EXPORT
 def export(clip_id: str) -> None:
     db = SessionLocal()
     try:
@@ -233,87 +266,245 @@ def export(clip_id: str) -> None:
         if not clip:
             return
         p = clip.project
-        user = db.get(User, p.user_id)
-        plan = plan_of(user)
+        ws = db.get(Workspace, p.workspace_id)
+        plan = plan_of(ws)
         trial = plan.id == "trial"
         ed = clip.edits or {}
 
         def prog(x: float, stage: str = ""):
             clip.export_progress = round(x * 100)
             if stage:
-                ed2 = dict(clip.edits or {})
-                ed2["_stage"] = stage
-                clip.edits = ed2
+                clip.edits = {**(clip.edits or {}), "_stage": stage}
             db.commit()
 
         _set(db, clip, export_status="rendering", export_error="", export_progress=5)
         prog(0.05, "Downloading clip section" if p.source_type == "youtube" else "Preparing source")
-        section, sec_start = _section_for(p, clip, plan, trial)
+        section, sec_start = _section_for(p, clip, plan.max_height, trial, ws.id)
         rel_a, rel_b = clip.start - sec_start, clip.end - sec_start
 
         prog(0.3, "Syncing captions")
+        all_words = project_words(db, p)
         if ed.get("captions"):
-            words_rel = [(float(w[0]) - clip.start, float(w[1]) - clip.start, str(w[2])) for w in ed["captions"]]
+            words_abs = [(float(w[0]), float(w[1]), str(w[2])) for w in ed["captions"]]
         else:
-            words_abs: list[Word] = []
+            words_abs = []
             if plan.accurate_captions and p.transcript_source == "captions":
                 try:
                     tmp = work_dir("clipaudio", clip.id)
                     audio = media.extract_audio(section, tmp / "a.mp3", rel_a, rel_b)
-                    res = registry.transcribe(audio, p.language, trial)
+                    res = registry.transcribe(audio, p.language, trial, ws.id)
                     words_abs = [(w[0] + clip.start, w[1] + clip.start, w[2]) for w in res.words]
                     shutil.rmtree(tmp, ignore_errors=True)
                 except Exception as e:  # fall back to caption timings
                     log.warning("accurate captions failed: %s", e)
             if not words_abs:
-                words_abs = project_words(db, p)
-            words_rel = [(max(w[0] - clip.start, 0), w[1] - clip.start, w[2])
-                         for w in words_in(words_abs, clip.start, clip.end)]
+                words_abs = all_words
+        words_abs = words_in(words_abs, clip.start, clip.end)
+        cuts_abs = clip_cuts(all_words or words_abs, clip)
+        words_rel = [(max(w[0] - clip.start, 0), w[1] - clip.start, w[2]) for w in words_abs]
+        cuts_rel = [[a - sec_start, b - sec_start] for a, b in cuts_abs]
 
-        out_rel = f"exports/{p.user_id}/{p.id}/{clip.id}.mp4"
-        out = get_storage().path(out_rel)
+        brand = Brand()
+        kit = db.get(BrandKit, p.brand_kit_id) if p.brand_kit_id and ed.get("brand", True) else None
+        st = get_storage()
+        if kit:
+            logo, font, colors = kit.logo or {}, kit.font or {}, kit.colors or {}
+            brand = Brand(
+                logo=st.path(logo["key"]) if logo.get("key") else None, logo_pos=logo.get("pos", "tr"),
+                logo_size=float(logo.get("size", 0.18)), logo_opacity=float(logo.get("opacity", 0.9)),
+                font_file=st.path(font["key"]) if font.get("key") else None, font_family=font.get("family", ""),
+                text_color=colors.get("text", ""), highlight=colors.get("highlight", ""),
+                accent=colors.get("accent", ""), cta=(kit.cta or {}).get("text", ""),
+                progress_color=(kit.progress_bar or {}).get("color", "") if (kit.progress_bar or {}).get("on") else "",
+                intro=st.path(kit.intro_key) if kit.intro_key else None,
+                outro=st.path(kit.outro_key) if kit.outro_key else None)
+        if ed.get("progress_bar") is not None:
+            pb = ed["progress_bar"] or {}
+            brand.progress_color = pb.get("color", "#FFFFFF") if pb.get("on") else ""
+        cover = None
+        if ed.get("cover_in_video") and (clip.cover or {}).get("key"):
+            cover = st.path(clip.cover["key"])
+
+        out_rel = f"exports/{ws.id}/{p.id}/{clip.id}.mp4"
+        out = st.path(out_rel)
         tmp_out = out.with_name(out.stem + ".tmp.mp4")
-        render_clip(section, rel_a, rel_b, words_rel, tmp_out, aspect=ed.get("aspect", "9:16"),
-                    layout=ed.get("layout", "auto"), template=ed.get("template", "karaoke"),
-                    short_side=plan.max_height if plan.max_height <= 1080 else 1080,
-                    hook=(ed.get("hook_text") or clip.hook) if ed.get("show_hook", True) else "",
-                    watermark=f"Made with {get_settings().app_name}" if plan.watermark else "",
-                    caption_overrides=ed.get("style"), progress=lambda x, s="": prog(0.3 + x * 0.6, s))
+        opts = RenderOpts(aspect=ed.get("aspect", "9:16"), layout=ed.get("layout", "auto"),
+                          template=ed.get("template", "karaoke"), short_side=min(plan.max_height, 1080),
+                          hook=(ed.get("hook_text") or clip.hook) if ed.get("show_hook", True) else "",
+                          watermark=f"Made with {get_settings().app_name}" if plan.watermark else "",
+                          caption_overrides=ed.get("style") or {}, keywords=ed.get("keywords") or [],
+                          cuts=cuts_rel, cover=cover, brand=brand)
+        render_clip(section, rel_a, rel_b, words_rel, tmp_out, opts, progress=lambda x, s="": prog(0.3 + x * 0.6, s))
         tmp_out.replace(out)
-        out.with_suffix(".ass").unlink(missing_ok=True)
-        tmp_out.with_suffix(".ass").unlink(missing_ok=True)
-        thumb_rel = f"exports/{p.user_id}/{p.id}/{clip.id}.jpg"
-        media.thumbnail(out, get_storage().path(thumb_rel), at=min(1.0, (rel_b - rel_a) / 2))
+        thumb_rel = f"exports/{ws.id}/{p.id}/{clip.id}.jpg"
+        media.thumbnail(out, st.path(thumb_rel), at=min(1.0, (rel_b - rel_a) / 2))
         ed2 = dict(clip.edits or {})
         ed2.pop("_stage", None)
-        _set(db, clip, export_status="done", export_progress=100, output_key=out_rel, thumb_key=thumb_rel, edits=ed2)
+        _set(db, clip, export_status="done", export_progress=100, output_key=out_rel, thumb_key=thumb_rel, edits=ed2,
+             exported_at=datetime.now(timezone.utc))
+        notify([p.user_id], "export_ready", "🎬 Clip ready to post", clip.title[:120], f"/clips/{clip.id}")
     except Exception as e:
         log.exception("export failed")
         db.rollback()
         clip = db.get(Clip, clip_id)
         if clip:
-            msg = str(e) if isinstance(e, (UserFacingError, ProviderFailed, media.MediaError)) else \
-                "Export failed. Please try again."
-            clip.export_status, clip.export_error = "failed", msg[:1000]
+            clip.export_status, clip.export_error = "failed", _friendly(e, "Export failed. Please try again.")
             db.commit()
     finally:
         db.close()
 
 
-def project_words(db, p: Project) -> list[Word]:
-    tr = db.get(Transcript, p.source_key) or db.get(Transcript, f"p:{p.id}")
-    return [tuple(w) for w in tr.words] if tr else []
+# ------------------------------------------------------------------ PREVIEW (YouTube clips)
+def preview(clip_id: str) -> None:
+    db = SessionLocal()
+    try:
+        clip = db.get(Clip, clip_id)
+        if not clip:
+            return
+        p = clip.project
+        ws = db.get(Workspace, p.workspace_id)
+        f, start = _section_for(p, clip, 360, plan_of(ws).id == "trial", ws.id)
+        key = f"previews/{ws.id}/{clip.id}.mp4"
+        dst = get_storage().path(key)
+        if f.resolve() != dst.resolve():
+            shutil.copyfile(f, dst)
+        clip.edits = {**(clip.edits or {}), "_preview": {"key": key, "start": start}}
+        clip.preview_status = "ready"
+        db.commit()
+    except Exception as e:
+        log.warning("preview failed: %s", e)
+        db.rollback()
+        clip = db.get(Clip, clip_id)
+        if clip:
+            clip.preview_status = "failed"
+            db.commit()
+    finally:
+        db.close()
 
 
+def preview_source(p: Project, clip: Clip) -> tuple[str, float] | None:
+    """(storage key, file_start_in_source) of a playable source for the editor."""
+    if p.source_type == "upload":
+        return f"uploads/{p.workspace_id}/{p.source_key}", 0.0
+    pv = (clip.edits or {}).get("_preview")
+    if pv and get_storage().exists(pv["key"]):
+        return pv["key"], float(pv["start"])
+    return None
+
+
+# ------------------------------------------------------------------ REPURPOSE
+def repurpose(project_id: str) -> None:
+    db = SessionLocal()
+    try:
+        p = db.get(Project, project_id)
+        if not p:
+            return
+        ws = db.get(Workspace, p.workspace_id)
+        lines = transcript_lines(project_words(db, p), every=12)
+        data = registry.llm_call("repurpose", lambda: repurpose_pack(lines, p.title, p.language),
+                                 trial=plan_of(ws).id == "trial", ws=ws.id, chars=sum(map(len, lines)))
+        p.repurpose = {"status": "done", **data}
+        db.commit()
+        notify([p.user_id], "repurpose_ready", "📝 Repurpose pack ready", p.title[:120], f"/projects/{p.id}?tab=repurpose")
+    except Exception as e:
+        log.warning("repurpose failed: %s", e)
+        db.rollback()
+        p = db.get(Project, project_id)
+        if p:
+            p.repurpose = {"status": "failed", "error": _friendly(e, "Couldn't generate. Try again.")}
+            db.commit()
+    finally:
+        db.close()
+
+
+# ------------------------------------------------------------------ cover frame suggestions
+def suggest_frames(src: Path, a: float, b: float, n: int = 6) -> list[float]:
+    """Best cover frames: big sharp face + good brightness."""
+    import cv2
+
+    from .engine.reframe import _detector
+
+    cap = cv2.VideoCapture(str(src))
+    if not cap.isOpened():
+        return []
+    det = _detector()
+    scored = []
+    steps = 24
+    for i in range(steps):
+        t = a + (b - a) * (i + 0.5) / steps
+        cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+        ok, fr = cap.read()
+        if not ok:
+            continue
+        h, w = fr.shape[:2]
+        sc = 360 / h if h > 360 else 1.0
+        small = cv2.resize(fr, (int(w * sc), int(h * sc)))
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        sharp = cv2.Laplacian(gray, cv2.CV_64F).var()
+        bright = gray.mean()
+        faces = det.detectMultiScale(cv2.equalizeHist(gray), 1.15, 6, minSize=(24, 24))
+        face = max((f[2] * f[3] for f in faces), default=0) / (small.shape[0] * small.shape[1])
+        score = face * 400 + min(sharp, 800) / 40 + (20 - abs(bright - 128) / 6.4)
+        scored.append((score, round(t, 2)))
+    cap.release()
+    scored.sort(reverse=True)
+    chosen: list[float] = []
+    for _, t in scored:
+        if all(abs(t - c) > (b - a) / 12 for c in chosen):
+            chosen.append(t)
+        if len(chosen) >= n:
+            break
+    return sorted(chosen)
+
+
+def transcript_srt(words: list[Word], offset: float = 0.0, vtt: bool = False, per: int = 7) -> str:
+    def ts(t: float) -> str:
+        t = max(t - offset, 0)
+        h, r = divmod(t, 3600)
+        m, s = divmod(r, 60)
+        sep = "." if vtt else ","
+        return f"{int(h):02d}:{int(m):02d}:{int(s):02d}{sep}{int(round((s % 1) * 1000)):03d}"
+
+    lines, cur = [], []
+    for w in words:
+        cur.append(w)
+        if len(cur) >= per or re.search(r"[.!?।]$", w[2]):
+            lines.append(cur)
+            cur = []
+    if cur:
+        lines.append(cur)
+    out = ["WEBVTT", ""] if vtt else []
+    for i, ln in enumerate(lines, 1):
+        if not vtt:
+            out.append(str(i))
+        out.append(f"{ts(ln[0][0])} --> {ts(ln[-1][1])}")
+        out.append(" ".join(x[2] for x in ln))
+        out.append("")
+    return "\n".join(out)
+
+
+# ------------------------------------------------------------------ cleanup
 def cleanup_project_files(p: Project) -> None:
-    get_storage().delete_prefix(f"exports/{p.user_id}/{p.id}")
+    st = get_storage()
+    st.delete_prefix(f"exports/{p.workspace_id}/{p.id}")
+    for c in p.clips:
+        st.delete_prefix(f"previews/{p.workspace_id}/{c.id}.mp4")
+        st.delete_prefix(f"covers/{p.workspace_id}/{c.id}")
     shutil.rmtree(work_dir("sections", p.id), ignore_errors=True)
     if p.source_type == "upload":
-        # only delete if no other project references it
         db = SessionLocal()
         try:
-            others = db.scalar(select(Project.id).where(Project.source_key == p.source_key, Project.id != p.id))
+            other = db.scalar(select(Project.id).where(Project.source_key == p.source_key, Project.id != p.id))
         finally:
             db.close()
-        if not others:
-            get_storage().delete_prefix(f"uploads/{p.user_id}/{p.source_key}")
+        if not other:
+            st.delete_prefix(f"uploads/{p.workspace_id}/{p.source_key}")
+
+
+def cleanup_workspace_files(ws_id: str) -> None:
+    st = get_storage()
+    for area in ("uploads", "exports", "previews", "covers", "brand", "thumbs"):
+        st.delete_prefix(f"{area}/{ws_id}")
+
+
+_ = fmt_ts  # re-exported for routers

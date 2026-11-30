@@ -79,18 +79,19 @@ def providers(kind: str) -> list[Any]:
     return out
 
 
-def _record(kind: str, provider: str, op: str, ok: bool, ms: int, cost: float, trial: bool, err: str = "") -> None:
+def _record(kind: str, provider: str, op: str, ok: bool, ms: int, cost: float, trial: bool, err: str = "",
+            ws: str = "") -> None:
     db = SessionLocal()
     try:
         db.add(ProviderCall(kind=kind, provider=provider, op=op, ok=ok, ms=ms, cost_usd=round(cost, 6),
-                            is_trial=trial, error=err[:500]))
+                            is_trial=trial, error=err[:500], workspace_id=ws))
         db.commit()
     finally:
         db.close()
 
 
 def run_chain(kind: str, op: str, fn: Callable[[Any], Any], *, trial: bool = False, ctx: dict | None = None,
-              only: list[str] | None = None, allow_none: bool = False):
+              only: list[str] | None = None, allow_none: bool = False, ws: str = ""):
     """Try each configured provider in order. Returns (result, provider_name)."""
     errors: list[str] = []
     for p in providers(kind):
@@ -107,13 +108,13 @@ def run_chain(kind: str, op: str, fn: Callable[[Any], Any], *, trial: bool = Fal
             ms = int((time.time() - t0) * 1000)
             msg = str(e) or e.__class__.__name__
             log.warning("%s/%s %s failed: %s", kind, p.name, op, msg)
-            _record(kind, p.name, op, False, ms, 0, trial, msg)
+            _record(kind, p.name, op, False, ms, 0, trial, msg, ws)
             errors.append(f"{p.name}: {msg}")
             continue
         ms = int((time.time() - t0) * 1000)
         cost_fn = COST.get((kind, p.name))
         cost = cost_fn(res, ctx or {}) if cost_fn else 0.0
-        _record(kind, p.name, op, True, ms, cost, trial)
+        _record(kind, p.name, op, True, ms, cost, trial, "", ws)
         if res is None and not allow_none:
             errors.append(f"{p.name}: no result")
             continue
@@ -125,7 +126,7 @@ def run_chain(kind: str, op: str, fn: Callable[[Any], Any], *, trial: bool = Fal
     raise ProviderFailed("; ".join(errors) or f"No {kind.replace('_', ' ')} configured")
 
 
-def transcribe(audio: Path, language: str, trial: bool) -> TranscriptResult:
+def transcribe(audio: Path, language: str, trial: bool, ws: str = "") -> TranscriptResult:
     dur = media.probe(audio)["duration"]
     lang = (language or "").split("-")[0]
 
@@ -134,5 +135,17 @@ def transcribe(audio: Path, language: str, trial: bool) -> TranscriptResult:
             raise ProviderUnavailable("not indic")
         return p.transcribe(audio, lang)
 
-    res, _ = run_chain("transcribers", "transcribe", fn, trial=trial, ctx={"audio_s": dur})
+    res, _ = run_chain("transcribers", "transcribe", fn, trial=trial, ctx={"audio_s": dur}, ws=ws)
+    return res
+
+
+def llm_call(op: str, fn: Callable[[], Any], *, trial: bool = False, ws: str = "", chars: int = 0):
+    """Run a direct LLM helper (translate, hooks, covers, repurpose) with logging + cost."""
+    t0 = time.time()
+    try:
+        res = fn()
+    except Exception as e:
+        _record("llm", "llm", op, False, int((time.time() - t0) * 1000), 0, trial, str(e), ws)
+        raise
+    _record("llm", "llm", op, True, int((time.time() - t0) * 1000), chars / 4 / 1e6 * 0.8 + 0.0005, trial, "", ws)
     return res

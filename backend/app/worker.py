@@ -50,10 +50,10 @@ def run_job(job: Job) -> None:
     from . import pipeline
 
     try:
-        if job.kind == "analyze":
-            pipeline.analyze(job.ref_id)
-        elif job.kind == "export":
-            pipeline.export(job.ref_id)
+        fn = {"analyze": pipeline.analyze, "export": pipeline.export, "preview": pipeline.preview,
+              "repurpose": pipeline.repurpose}.get(job.kind)
+        if fn:
+            fn(job.ref_id)
         _finish(job.id, "done")
     except Exception as e:  # pipeline already records user-facing errors
         log.exception("job crashed")
@@ -88,7 +88,8 @@ def cleanup_files() -> int:
     now = time.time()
     removed = 0
     rules = [(s.data_dir / "work", s.section_retention_days), (s.data_dir / "files" / "uploads", s.upload_retention_days),
-             (s.data_dir / "files" / "exports", s.export_retention_days)]
+             (s.data_dir / "files" / "exports", s.export_retention_days),
+             (s.data_dir / "files" / "previews", s.section_retention_days)]
     for root, days in rules:
         if not root.exists():
             continue
@@ -108,15 +109,59 @@ def cleanup_files() -> int:
     return removed
 
 
+def run_reminders() -> int:
+    """Calendar post reminders + plan-expiry reminders. Runs every minute."""
+    from datetime import timedelta
+
+    from .models import Clip, Member, ScheduledPost, Workspace
+    from .notify import notify
+    from .plans import PAID_IDS
+
+    db = SessionLocal()
+    sent = 0
+    try:
+        now = datetime.now(timezone.utc)
+        due = db.scalars(select(ScheduledPost).where(ScheduledPost.status == "planned", ScheduledPost.at <= now)).all()
+        for sp in due:
+            clip = db.get(Clip, sp.clip_id)
+            users = [m.user_id for m in db.scalars(select(Member).where(Member.workspace_id == sp.workspace_id))]
+            notify(users, "post_due", f"⏰ Time to post on {sp.platform.title()}",
+                   (clip.title if clip else "Your clip")[:120], f"/post/{sp.id}", email=True, cta="Open post kit")
+            sp.status = "reminded"
+            sent += 1
+        for ws in db.scalars(select(Workspace).where(Workspace.plan.in_(PAID_IDS))).all():
+            exp = ws.plan_expires_at
+            if not exp:
+                continue
+            exp = exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
+            left = exp - now
+            for key, window in (("d3", timedelta(days=3)), ("d1", timedelta(days=1)), ("expired", timedelta(0))):
+                if left <= window and not (ws.reminded or {}).get(f"{key}:{exp.date()}"):
+                    title = "Your plan has ended" if key == "expired" else f"Your plan ends in {'3 days' if key == 'd3' else '1 day'}"
+                    notify([ws.owner_id], "plan", title, "Renew to keep your quota and 1080p exports.", "/pricing",
+                           email=True, cta="Renew plan")
+                    ws.reminded = {**(ws.reminded or {}), f"{key}:{exp.date()}": True}
+                    sent += 1
+                    break
+        db.commit()
+    finally:
+        db.close()
+    return sent
+
+
 def _janitor() -> None:
+    last_clean = 0.0
     while not _stop.is_set():
         try:
-            n = cleanup_files()
-            if n:
-                log.info("janitor removed %d old files", n)
+            run_reminders()
+            if time.time() - last_clean > 3600:
+                n = cleanup_files()
+                last_clean = time.time()
+                if n:
+                    log.info("janitor removed %d old files", n)
         except Exception:
             log.exception("janitor failed")
-        _stop.wait(3600)
+        _stop.wait(60)
 
 
 def start_threads(n: int = 2) -> None:

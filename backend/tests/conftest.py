@@ -21,6 +21,7 @@ os.environ.update({
     "CLIP_PICKERS": "heuristic",
     "MOCK_VIDEO_FILE": str(SAMPLE),
     "ADMIN_EMAILS": "admin@test.dev",
+    "RESEND_API_KEY": "", "PUBLIC_BASE_URL": "http://testserver",
     "YOUTUBE_API_KEY": "", "GROQ_API_KEY": "", "LLM_API_KEY": "",
 })
 
@@ -43,7 +44,10 @@ def client():
         yield c
 
 
-def signup(client, email):
-    r = client.post("/api/auth/register", json={"email": email, "password": "secret123", "name": "T"})
+def signup(client, email, name="T", ref=""):
+    r = client.post("/api/auth/otp/start", json={"email": email})
+    assert r.status_code == 200, r.text
+    code = r.json()["dev_code"]
+    r = client.post("/api/auth/otp/verify", json={"email": email, "code": code, "name": name, "ref": ref})
     assert r.status_code == 200, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}

@@ -165,13 +165,47 @@ Pick self-contained moments that start with a strong hook, deliver one clear ide
 Prefer: surprising claims, strong opinions, emotional stories, practical tips, funny moments, quotable lines.
 Avoid: intros, sponsor reads, greetings, moments that need earlier context.
 Return ONLY JSON: {"clips":[{"start":"m:ss","end":"m:ss","title":"...","hook":"...","reason":"...","score":0-100,
-"hashtags":["#tag"],"caption":"..."}]}
+"hashtags":["#tag"],"caption":"...","keywords":["word"]}]}
 - start/end MUST be timestamps that appear in the transcript; duration within the requested range.
 - title: punchy, <= 60 chars, in the video's language (Hinglish stays Hinglish).
 - hook: on-screen text for the first 3 seconds, <= 8 words.
 - reason: one sentence on why it will perform.
 - score: honest virality estimate (most clips 55-85; reserve 90+ for exceptional).
-- caption: a ready-to-post social caption (1-2 lines) + 3-5 hashtags in hashtags[]."""
+- caption: a ready-to-post social caption (1-2 lines) + 3-5 hashtags in hashtags[].
+- keywords: 2-5 single words from the clip that deserve a highlight color in captions."""
+
+
+def llm_available() -> bool:
+    return bool(get_settings().effective_llm_key)
+
+
+def llm_json(system: str, user: str, temperature: float = 0.5) -> dict:
+    """One JSON-mode chat call to the configured OpenAI-compatible LLM, with model fallback."""
+    s = get_settings()
+    if not s.effective_llm_key:
+        raise ProviderUnavailable("no LLM key")
+    url = f"{s.llm_base_url.rstrip('/')}/chat/completions"
+    headers = {"Authorization": f"Bearer {s.effective_llm_key}"}
+    models = s.chain("llm_model")
+    r = None
+    for model in models:
+        body = {"model": model, "temperature": temperature, "response_format": {"type": "json_object"},
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        r = _retry_post(url, headers=headers, json=body)
+        if r.status_code == 400 and "response_format" in r.text:
+            body.pop("response_format")
+            r = _retry_post(url, headers=headers, json=body)
+        if r.status_code in (400, 404) and "model" in r.text.lower() and model != models[-1]:
+            continue
+        break
+    if r is None or r.status_code != 200:
+        raise ProviderFailed(f"LLM {r.status_code if r else '-'}: {r.text[:300] if r else ''}")
+    content = r.json()["choices"][0]["message"]["content"] or ""
+    m = re.search(r"\{.*\}", content, re.S)
+    try:
+        return json.loads(m.group(0) if m else content)
+    except Exception as e:
+        raise ProviderFailed(f"LLM returned invalid JSON: {content[:200]}") from e
 
 
 class LLMPicker:
@@ -190,28 +224,7 @@ class LLMPicker:
         if opts.get("prompt"):
             user += f"Creator's instruction (highest priority): {opts['prompt']}\n"
         user += f"Transcript:\n{transcript}"
-        url = f"{s.llm_base_url.rstrip('/')}/chat/completions"
-        headers = {"Authorization": f"Bearer {s.effective_llm_key}"}
-        models = s.chain("llm_model")
-        r = None
-        for model in models:
-            body = {"model": model, "temperature": 0.4, "response_format": {"type": "json_object"},
-                    "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]}
-            r = _retry_post(url, headers=headers, json=body)
-            if r.status_code == 400 and "response_format" in r.text:  # endpoint without JSON mode
-                body.pop("response_format")
-                r = _retry_post(url, headers=headers, json=body)
-            if r.status_code in (400, 404) and "model" in r.text.lower() and model != models[-1]:
-                continue  # retired / unknown model -> next one
-            break
-        if r is None or r.status_code != 200:
-            raise ProviderFailed(f"LLM {r.status_code if r else '-'}: {r.text[:300] if r else ''}")
-        content = r.json()["choices"][0]["message"]["content"]
-        m = re.search(r"\{.*\}", content, re.S)
-        try:
-            return json.loads(m.group(0) if m else content).get("clips", [])
-        except Exception as e:
-            raise ProviderFailed(f"LLM returned invalid JSON: {content[:200]}") from e
+        return llm_json(SYSTEM, user, 0.4).get("clips", [])
 
     def pick(self, words: list[Word], meta: Meta, opts: dict) -> list[ClipSuggestion]:
         if not self.available():
@@ -238,7 +251,8 @@ class LLMPicker:
                     hook=str(c.get("hook", ""))[:120], reason=str(c.get("reason", ""))[:400],
                     score=int(max(0, min(100, float(c.get("score", 60))))),
                     hashtags=[h if h.startswith("#") else f"#{h}" for h in c.get("hashtags", [])][:6],
-                    caption=str(c.get("caption", ""))[:500]))
+                    caption=str(c.get("caption", ""))[:500],
+                    keywords=[str(k)[:30] for k in (c.get("keywords") or [])][:6]))
             except (KeyError, ValueError, TypeError):
                 continue
         if not out:
@@ -320,3 +334,49 @@ class MockTranscriber:
             t += 0.4
             i += 1
         return TranscriptResult(words=words, language="en", source="mock")
+
+
+# ---------------------------------------------------------------- creative helpers (LLM)
+LANG_NAMES = {"en": "English", "hi": "Hindi (Devanagari)", "hinglish": "Hinglish (Hindi in Roman script)",
+              "ta": "Tamil", "te": "Telugu", "bn": "Bengali", "mr": "Marathi", "gu": "Gujarati", "kn": "Kannada",
+              "ml": "Malayalam", "pa": "Punjabi", "ur": "Urdu", "es": "Spanish", "pt": "Portuguese", "fr": "French",
+              "de": "German", "ar": "Arabic", "id": "Indonesian"}
+
+
+def translate_lines(lines: list[str], lang: str) -> list[str]:
+    target = LANG_NAMES.get(lang, lang)
+    res = llm_json("You translate short-video captions. Keep meaning, tone and slang natural for social media. "
+                   'Return JSON {"lines": [...]} with exactly one translated line per input line, same order.',
+                   f"Target language: {target}\nLines:\n" + json.dumps(lines, ensure_ascii=False), 0.2)
+    out = [str(x) for x in res.get("lines", [])]
+    if len(out) != len(lines):
+        raise ProviderFailed("translation returned a different number of lines")
+    return out
+
+
+def hook_ideas(text: str, title: str, lang: str) -> list[str]:
+    res = llm_json("You write scroll-stopping on-screen hooks for short videos: max 8 words, curiosity, no "
+                   'clickbait lies. Return JSON {"hooks": ["...", "...", "..."]}.',
+                   f"Language: {LANG_NAMES.get(lang, 'same as transcript')}\nTitle: {title}\nTranscript:\n{text[:4000]}",
+                   0.8)
+    return [str(h)[:80] for h in res.get("hooks", [])][:5]
+
+
+def cover_texts(text: str, title: str, lang: str) -> list[str]:
+    res = llm_json("You write thumbnail/cover text like top YouTubers: 2-4 BIG words, emotional, curiosity-driven "
+                   '(e.g. "I WAS WRONG", "3 MONEY MISTAKES"). Return JSON {"texts": [5 options]}.',
+                   f"Language: {LANG_NAMES.get(lang, 'same as transcript')}\nTitle: {title}\nTranscript:\n{text[:3000]}",
+                   0.9)
+    return [str(t)[:40] for t in res.get("texts", [])][:5]
+
+
+def repurpose_pack(lines: list[str], title: str, lang: str) -> dict:
+    transcript = "\n".join(lines)[:24000]
+    return llm_json(
+        "You are a content strategist. From a long video transcript (lines start with [m:ss]) produce JSON with: "
+        '"chapters": [{"t":"m:ss","title":"..."}] (5-12, first at 0:00), '
+        '"seo_title": "...", "seo_description": "...(150-300 words, with chapters list)", "tags": ["..."], '
+        '"linkedin_post": "...", "x_thread": ["tweet1", "..."] (4-8 tweets), '
+        '"blog_outline": "markdown outline", "quotes": ["best quotable lines", ...] (5-8). '
+        "Write in the video's language.",
+        f"Title: {title}\nLanguage: {LANG_NAMES.get(lang, 'auto')}\nTranscript:\n{transcript}", 0.5)

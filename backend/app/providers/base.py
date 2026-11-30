@@ -37,6 +37,7 @@ class ClipSuggestion:
     score: int = 50
     hashtags: list[str] = field(default_factory=list)
     caption: str = ""
+    keywords: list[str] = field(default_factory=list)
 
 
 class ProviderUnavailable(Exception):

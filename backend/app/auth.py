@@ -46,15 +46,19 @@ def read_token(token: str, purpose: str = "auth") -> str | None:
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     h = request.headers.get("authorization", "")
     uid = read_token(h[7:]) if h.lower().startswith("bearer ") else None
-    # <video src> / download links can't send headers: they carry a short-lived,
-    # media-only token in the query string, accepted ONLY on the file endpoint.
-    if not uid and request.url.path.startswith("/api/files/"):
+    # EventSource can't send headers: the live-updates stream accepts the token in the query
+    if not uid and request.url.path == "/api/events":
         q = request.query_params.get("token")
-        uid = read_token(q, "media") if q else None
+        uid = read_token(q) if q else None
     user = db.get(User, uid) if uid else None
     if not user:
         raise HTTPException(401, "Please sign in")
     return user
+
+
+def media_token(workspace_id: str, days: int = 2) -> str:
+    """Short-lived token scoped to ONE workspace's files (works for guests in the review portal)."""
+    return make_token(workspace_id, days=days, purpose="media")
 
 
 def admin_user(user: User = Depends(current_user)) -> User:

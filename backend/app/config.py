@@ -68,6 +68,23 @@ class Settings(BaseSettings):
     razorpay_key_secret: str = ""
 
     google_client_id: str = ""            # enables "Continue with Google"
+
+    # email (Resend — free tier 3k/month). Empty key = emails are logged (dev)
+    resend_api_key: str = ""
+    email_from: str = "ClipKaro <noreply@clipkaro.app>"
+    support_email: str = "support@clipkaro.app"
+
+    # business details for legal pages + GST invoices
+    company_name: str = "ClipKaro"
+    company_address: str = "India"
+    company_gstin: str = ""
+    gst_percent: float = 18.0
+
+    # web push (VAPID) — generated automatically into DATA_DIR if empty
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+
+    referral_bonus_videos: int = 1
     admin_emails: str = ""                # comma separated; these accounts get the admin dashboard
 
     worker_inline: bool = True            # run job worker thread inside the API process
@@ -77,7 +94,14 @@ class Settings(BaseSettings):
         return _csv(self.cors_origins)
 
     def chain(self, name: str) -> list[str]:
-        return _csv(getattr(self, name))
+        """Provider chain / model list. Owner-console overrides (settings 'providers') win."""
+        try:
+            from . import store
+
+            over = store.get("providers", {}).get(name)
+        except Exception:
+            over = None
+        return _csv(over if over else getattr(self, name))
 
     @property
     def effective_llm_key(self) -> str:

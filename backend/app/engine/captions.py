@@ -53,7 +53,8 @@ def _esc(text: str) -> str:
 
 def build_ass(words: list[Word], width: int, height: int, template: str = "karaoke", *, hook: str = "",
               hook_seconds: float = 3.0, watermark: str = "", overrides: dict | None = None,
-              duration: float | None = None) -> str:
+              duration: float | None = None, keywords: list[str] | None = None, accent: str = "",
+              cta: str = "", cta_seconds: float = 2.5, font_family: str = "") -> str:
     """words are relative to the clip start (seconds)."""
     t = dict(TEMPLATES.get(template, TEMPLATES["karaoke"]))
     t.update({k: v for k, v in (overrides or {}).items() if v not in (None, "")})
@@ -61,7 +62,7 @@ def build_ass(words: list[Word], width: int, height: int, template: str = "karao
     fs = int(t["size"] * (height if height > width else base * 1.25))
     outline = max(int(t["outline_w"] * base * 1.6), 0)
     shadow = int(t.get("shadow", 0) * base * 1.6)
-    family = _WEIGHT_FAMILY.get(int(t.get("weight", 700)), "Inter")
+    family = font_family or _WEIGHT_FAMILY.get(int(t.get("weight", 700)), "Inter")
     margin_v = int(height * (1 - float(t["pos"])))
     border_style = 3 if t.get("box") else 1
     back = _ass_color(t.get("box_color", "#000000"), 0x40) if t.get("box") else _ass_color("#000000", 0x80)
@@ -79,6 +80,9 @@ def build_ass(words: list[Word], width: int, height: int, template: str = "karao
         f"{margin_v},1",
         f"Style: Hook,Inter Black,{hook_fs},&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,3,"
         f"{max(int(base * 0.018), 4)},0,8,{int(width * 0.1)},{int(width * 0.1)},{int(height * 0.12)},1",
+        f"Style: Cta,{font_family or 'Inter Black'},{int(fs * 0.62)},&H00FFFFFF,&H00FFFFFF,"
+        f"{_ass_color(accent or t['highlight'])},&H00000000,0,0,0,0,100,100,0,0,3,{max(int(base * 0.02), 5)},0,2,"
+        f"{int(width * 0.1)},{int(width * 0.1)},{int(height * 0.16)},1",
         f"Style: Mark,Inter SemiBold,{int(fs * 0.45)},&H60FFFFFF,&H60FFFFFF,&H90000000,&H00000000,0,0,0,0,100,100,"
         f"0,0,1,{max(outline // 3, 1)},0,3,{int(width * 0.04)},{int(width * 0.04)},{int(height * 0.03)},1",
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -86,6 +90,8 @@ def build_ass(words: list[Word], width: int, height: int, template: str = "karao
     blur = f"\\blur{t['blur']}" if t.get("blur") else ""
     hl = _ass_color(t["highlight"])
     base_c = _ass_color(t["color"])
+    kw = {k.lower().strip(".,!?") for k in (keywords or []) if k}
+    acc = _ass_color(accent) if accent else hl
 
     if not t.get("hidden") and words:
         n = max(int(t.get("words", 3)), 1)
@@ -111,15 +117,21 @@ def build_ass(words: list[Word], width: int, height: int, template: str = "karao
                 parts = []
                 for wj, w2 in enumerate(page):
                     txt = _esc(w2[2].upper() if t.get("upper") else w2[2])
+                    is_kw = w2[2].lower().strip(".,!?\"'") in kw
                     if wj == wi and t["highlight"] != t["color"]:
                         pop = "\\fscx112\\fscy112" if t.get("anim") == "pop" else ""
                         parts.append(f"{{\\c{hl}{pop}}}{txt}{{\\c{base_c}\\fscx100\\fscy100}}")
+                    elif is_kw:
+                        parts.append(f"{{\\c{acc}}}{txt}{{\\c{base_c}}}")
                     else:
                         parts.append(txt)
                 intro = "\\fad(60,0)" if wi == 0 and t.get("anim") == "pop" else ""
                 lines.append(f"Dialogue: 0,{_ts(s)},{_ts(e)},Cap,,0,0,0,,{{{blur}{intro}}}" + " ".join(parts))
     if hook:
         lines.append(f"Dialogue: 1,{_ts(0)},{_ts(hook_seconds)},Hook,,0,0,0,,{{\\fad(150,200)}}{_esc(hook)}")
+    if cta and duration:
+        lines.append(f"Dialogue: 1,{_ts(max(duration - cta_seconds, 0))},{_ts(duration)},Cta,,0,0,0,,"
+                     f"{{\\fad(200,0)}}{_esc(cta)}")
     if watermark:
         end = duration if duration else (words[-1][1] + 1 if words else 60)
         lines.append(f"Dialogue: 2,{_ts(0)},{_ts(end)},Mark,,0,0,0,,{_esc(watermark)}")
